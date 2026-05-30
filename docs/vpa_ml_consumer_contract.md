@@ -4,7 +4,8 @@
 
 - Build normalized A-share PIT source data.
 - Provide `stock_bar_normalized_daily`.
-- Provide reference and quality audit artifacts.
+- Provide reference, `data_quality_usability_flags`, and quality audit artifacts.
+- Preserve raw and normalized market data even when a row has a quality issue.
 
 ## 2. downstream VPA responsibilities
 
@@ -70,9 +71,27 @@
 
 - `tradeability_official_rows` and `tradeability_ohlc_fallback_rows` split official vs fallback coverage.
 - `official_ratio` and `fallback_ratio` measure tradeability surface quality.
-- Contract and quality CLI commands should pass before downstream feature/label pipelines run.
+- `missing_limit_count` counts rows where limit-up or limit-down data is missing.
+- `unresolved_adj_factor_jump_count` counts quarantined adjustment-factor jumps.
+- `medium_issue_count` and `high_issue_count` summarize issue severity.
+- Contract and quality CLI commands should pass or be explicitly waived before downstream feature/label pipelines run.
 
-## 8. Known limitations
+## 8. Downstream issue handling
+
+`stock_bar_normalized_daily` keeps canonical normalized bars intact. Alpha-data does not physically delete rows for `MISSING_LIMIT` or `UNRESOLVED_ADJ_FACTOR_JUMP`; downstream systems must read `data_quality_usability_flags` and filter or restrict samples according to the fields below.
+
+| issue_type | severity | VPA | ML feature | ML label | backtest | execution |
+|---|---|---|---|---|---|---|
+| `MISSING_LIMIT` | `MEDIUM` | allowed | allowed | allowed | blocked | restricted |
+| `UNRESOLVED_ADJ_FACTOR_JUMP` | `HIGH` | blocked | blocked | blocked | blocked | restricted |
+
+`MISSING_LIMIT` means the row can still be used for VPA and ML feature/label construction because OHLCV and returns are not necessarily polluted. Backtests and live execution must treat it conservatively. When downstream systems derive `can_buy_next_open` or `can_sell_next_open`, missing `next_limit_up` or `next_limit_down` must make the corresponding trade capability `false`.
+
+`UNRESOLVED_ADJ_FACTOR_JUMP` defaults to quarantine because unexplained adjustment-factor jumps can pollute adjusted prices, returns, VPA labels, future-return labels, and backtests. Alpha-data publishes `affected_start` and `affected_end`; downstream VPA, ML feature, ML label, and backtest pipelines should exclude samples for that code where the sample date falls inside the affected window.
+
+## 9. Known limitations
 
 - Industry naming depends on staged PIT data completeness.
 - Some tradeability states can still fall back to OHLC-derived heuristics when official rows are absent.
+- `data_quality_usability_flags` is a source-data contract, not a strategy signal.
+- Alpha-data does not generate VPA labels, future-return labels, predictions, portfolios, orders, positions, or NAV.

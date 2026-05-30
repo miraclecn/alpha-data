@@ -67,8 +67,7 @@ Optional quality/exports:
 alpha-data-local audit-market-data-quality \
   --db output/research_source.duckdb \
   --output-json output/market_data_quality.json \
-  --min-official-ratio 0.80 \
-  --fail-on-missing-limit
+  --max-unresolved-adj-factor-jump 0
 
 alpha-data-local export-normalized-bars \
   --db output/research_source.duckdb \
@@ -77,6 +76,11 @@ alpha-data-local export-normalized-bars \
 ```
 
 See [VPA/ML Consumer Contract](/home/nan/alpha-data-local/docs/vpa_ml_consumer_contract.md).
+
+`stock_bar_normalized_daily` preserves normalized bars even when source-data issues exist.
+Downstream VPA/VPA-ML consumers should use `data_quality_usability_flags` from the
+quality audit path to exclude quarantined adjustment-factor windows and restrict
+execution when limit prices are missing.
 
 The server exposes:
 
