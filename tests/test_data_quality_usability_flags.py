@@ -46,6 +46,46 @@ class DataQualityUsabilityRulesTest(unittest.TestCase):
 
 
 class DataQualityUsabilityFlagsTest(unittest.TestCase):
+    def test_downstream_compatibility_fixture_shape(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "research_source.duckdb"
+            expected = create_data_quality_usability_fixture(db_path)
+
+            conn = duckdb.connect(str(db_path), read_only=True)
+            try:
+                trade_dates, securities = conn.execute(
+                    """
+                    SELECT count(DISTINCT trade_date), count(DISTINCT security_id)
+                    FROM daily_bar_pit
+                    """
+                ).fetchone()
+                missing_limit_rows = conn.execute(
+                    """
+                    SELECT count(*)
+                    FROM tradeability_state_daily
+                    WHERE up_limit IS NULL OR down_limit IS NULL
+                    """
+                ).fetchone()[0]
+                unresolved_rows = conn.execute(
+                    "SELECT count(*) FROM corporate_action_exception_ledger"
+                ).fetchone()[0]
+                ok_rows = conn.execute(
+                    """
+                    SELECT count(*)
+                    FROM daily_bar_pit
+                    WHERE security_id=? AND trade_date=?
+                    """,
+                    [expected["code"], expected["ok_trade_date"]],
+                ).fetchone()[0]
+            finally:
+                conn.close()
+
+            self.assertGreaterEqual(trade_dates, 80)
+            self.assertEqual(securities, 1)
+            self.assertEqual(missing_limit_rows, 1)
+            self.assertEqual(unresolved_rows, 1)
+            self.assertEqual(ok_rows, 1)
+
     def test_materializes_missing_limit_and_unresolved_jump_flags(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "research_source.duckdb"
