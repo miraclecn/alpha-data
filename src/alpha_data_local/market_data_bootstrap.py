@@ -1427,8 +1427,8 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
             COALESCE(t.is_suspended, FALSE) AS is_paused,
             t.up_limit * d.adj_factor AS limit_up,
             t.down_limit * d.adj_factor AS limit_down,
-            i.industry_code AS industry_code,
-            i.industry_name AS industry_name
+            COALESCE(i.industry_code, 'UNKNOWN') AS industry_code,
+            COALESCE(i.industry_name, i.industry_code, 'UNKNOWN') AS industry_name
         FROM daily_bar_pit AS d
         LEFT JOIN tradeability_state_daily AS t
             ON t.security_id = d.security_id

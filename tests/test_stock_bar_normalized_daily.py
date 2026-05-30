@@ -44,7 +44,7 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
             self.assertEqual(tradeability_row, (11.22, 9.18))
             conn.close()
 
-    def test_normalized_view_handles_missing_industry_rows(self) -> None:
+    def test_normalized_view_standardizes_missing_industry_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             source_db = root / "raw.duckdb"
@@ -65,7 +65,43 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
                 WHERE code='920001.BJ' AND trade_date='20240110'
                 """
             ).fetchone()
-            self.assertEqual(row, (None, None))
+            null_industry_codes = conn.execute(
+                """
+                SELECT count(*)
+                FROM stock_bar_normalized_daily
+                WHERE industry_code IS NULL
+                """
+            ).fetchone()[0]
+            bar_count = conn.execute(
+                """
+                SELECT count(*)
+                FROM stock_bar_normalized_daily
+                WHERE code='920001.BJ' AND trade_date='20240110'
+                """
+            ).fetchone()[0]
+            self.assertEqual(row, ("UNKNOWN", "UNKNOWN"))
+            self.assertEqual(null_industry_codes, 0)
+            self.assertEqual(bar_count, 1)
+            conn.close()
+
+    def test_normalized_view_falls_back_industry_name_to_code(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+
+            build_research_source_db(source_db, target_db, supplemental_db)
+            conn = duckdb.connect(str(target_db), read_only=True)
+            row = conn.execute(
+                """
+                SELECT industry_code, industry_name
+                FROM stock_bar_normalized_daily
+                WHERE code='000001.SZ' AND trade_date='20240103'
+                """
+            ).fetchone()
+            self.assertEqual(row, ("bank", "bank"))
             conn.close()
 
     def test_normalized_view_uses_one_canonical_industry_level_per_bar(self) -> None:
