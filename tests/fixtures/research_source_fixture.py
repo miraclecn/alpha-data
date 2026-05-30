@@ -251,6 +251,21 @@ def create_data_quality_usability_fixture(target_db: Path) -> dict[str, str]:
                 [code, trade_date, up_limit, down_limit, "official"],
             )
 
+        missing_industry_trade_date = trading_days[10]
+        conn.execute(
+            f"""
+            CREATE VIEW stock_bar_normalized_daily AS
+            SELECT
+                trade_date,
+                security_id AS code,
+                CASE
+                    WHEN trade_date = '{missing_industry_trade_date}' THEN 'UNKNOWN'
+                    ELSE 'bank'
+                END AS industry_code
+            FROM daily_bar_pit
+            """
+        )
+
         jump_idx = 70
         conn.execute(
             """
@@ -271,6 +286,7 @@ def create_data_quality_usability_fixture(target_db: Path) -> dict[str, str]:
             "code": code,
             "ok_trade_date": trading_days[5],
             "missing_limit_trade_date": trading_days[20],
+            "missing_industry_trade_date": missing_industry_trade_date,
             "jump_trade_date": trading_days[jump_idx],
             "jump_affected_start": trading_days[jump_idx - 60],
             "jump_affected_end": trading_days[jump_idx + 10],

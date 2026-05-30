@@ -40,6 +40,18 @@ class DataQualityUsabilityRulesTest(unittest.TestCase):
         self.assertFalse(rule.usable_for_backtest)
         self.assertTrue(rule.execution_restricted)
 
+    def test_missing_industry_code_rule_preserves_downstream_usability(self) -> None:
+        rule = data_quality_usability_rule(
+            DataQualityIssueType.MISSING_INDUSTRY_CODE.value
+        )
+
+        self.assertEqual(rule.issue_severity, "LOW")
+        self.assertTrue(rule.usable_for_vpa)
+        self.assertTrue(rule.usable_for_ml_feature)
+        self.assertTrue(rule.usable_for_ml_label)
+        self.assertTrue(rule.usable_for_backtest)
+        self.assertFalse(rule.execution_restricted)
+
     def test_unknown_issue_type_raises_clear_error(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unsupported data quality issue type"):
             data_quality_usability_rule("UNKNOWN")
@@ -69,6 +81,13 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
                 unresolved_rows = conn.execute(
                     "SELECT count(*) FROM corporate_action_exception_ledger"
                 ).fetchone()[0]
+                missing_industry_rows = conn.execute(
+                    """
+                    SELECT count(*)
+                    FROM stock_bar_normalized_daily
+                    WHERE industry_code='UNKNOWN'
+                    """
+                ).fetchone()[0]
                 ok_rows = conn.execute(
                     """
                     SELECT count(*)
@@ -83,6 +102,7 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
             self.assertGreaterEqual(trade_dates, 80)
             self.assertEqual(securities, 1)
             self.assertEqual(missing_limit_rows, 1)
+            self.assertEqual(missing_industry_rows, 1)
             self.assertEqual(unresolved_rows, 1)
             self.assertEqual(ok_rows, 1)
 
@@ -93,7 +113,7 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
 
             result = materialize_data_quality_usability_flags(db_path)
 
-            self.assertEqual(result["data_quality_usability_flags_rows"], 2)
+            self.assertEqual(result["data_quality_usability_flags_rows"], 3)
             conn = duckdb.connect(str(db_path), read_only=True)
             try:
                 missing_limit = conn.execute(
@@ -122,6 +142,35 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
                         True,
                         expected["missing_limit_trade_date"],
                         expected["missing_limit_trade_date"],
+                    ),
+                )
+
+                missing_industry = conn.execute(
+                    """
+                    SELECT
+                        issue_severity,
+                        usable_for_vpa,
+                        usable_for_ml_feature,
+                        usable_for_ml_label,
+                        usable_for_backtest,
+                        execution_restricted,
+                        affected_start,
+                        affected_end
+                    FROM data_quality_usability_flags
+                    WHERE issue_type='MISSING_INDUSTRY_CODE'
+                    """
+                ).fetchone()
+                self.assertEqual(
+                    missing_industry,
+                    (
+                        "LOW",
+                        True,
+                        True,
+                        True,
+                        True,
+                        False,
+                        expected["missing_industry_trade_date"],
+                        expected["missing_industry_trade_date"],
                     ),
                 )
 
@@ -222,6 +271,8 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
             summary = payload["summary"]
             self.assertEqual(summary["missing_limit_count"], 1)
             self.assertEqual(summary["unresolved_adj_factor_jump_count"], 1)
+            self.assertEqual(summary["missing_industry_code_count"], 1)
+            self.assertEqual(summary["low_issue_count"], 1)
             self.assertEqual(summary["medium_issue_count"], 1)
             self.assertEqual(summary["high_issue_count"], 1)
             self.assertEqual(summary["unusable_for_vpa_count"], 1)

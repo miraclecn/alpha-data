@@ -17,9 +17,11 @@ QUALITY_TABLES = ("daily_bar_pit", "corporate_action_ledger", "tradeability_stat
 class DataQualityIssueType(StrEnum):
     MISSING_LIMIT = "MISSING_LIMIT"
     UNRESOLVED_ADJ_FACTOR_JUMP = "UNRESOLVED_ADJ_FACTOR_JUMP"
+    MISSING_INDUSTRY_CODE = "MISSING_INDUSTRY_CODE"
 
 
 class DataQualitySeverity(StrEnum):
+    LOW = "LOW"
     MEDIUM = "MEDIUM"
     HIGH = "HIGH"
 
@@ -53,6 +55,15 @@ DATA_QUALITY_USABILITY_RULES = {
         usable_for_ml_label=False,
         usable_for_backtest=False,
         execution_restricted=True,
+    ),
+    DataQualityIssueType.MISSING_INDUSTRY_CODE.value: DataQualityUsabilityRule(
+        issue_type=DataQualityIssueType.MISSING_INDUSTRY_CODE.value,
+        issue_severity=DataQualitySeverity.LOW.value,
+        usable_for_vpa=True,
+        usable_for_ml_feature=True,
+        usable_for_ml_label=True,
+        usable_for_backtest=True,
+        execution_restricted=False,
     ),
 }
 
@@ -123,6 +134,30 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
     jump_rule = data_quality_usability_rule(
         DataQualityIssueType.UNRESOLVED_ADJ_FACTOR_JUMP.value
     )
+    missing_industry_rule = data_quality_usability_rule(
+        DataQualityIssueType.MISSING_INDUSTRY_CODE.value
+    )
+    missing_industry_source_sql = (
+        """
+        SELECT DISTINCT
+            trade_date,
+            code
+        FROM stock_bar_normalized_daily
+        WHERE industry_code IS NULL
+           OR industry_code = 'UNKNOWN'
+        """
+        if _has_columns(
+            conn,
+            "stock_bar_normalized_daily",
+            {"trade_date", "code", "industry_code"},
+        )
+        else """
+        SELECT
+            NULL::VARCHAR AS trade_date,
+            NULL::VARCHAR AS code
+        WHERE FALSE
+        """
+    )
     conn.execute(
         f"""
         CREATE OR REPLACE TABLE data_quality_usability_flags AS
@@ -153,6 +188,25 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
                 'up_limit or down_limit is missing; execution checks must be conservative' AS issue_detail
             FROM tradeability_state_daily AS t
             WHERE t.up_limit IS NULL OR t.down_limit IS NULL
+        ),
+        missing_industry_code_base AS (
+            {missing_industry_source_sql}
+        ),
+        missing_industry_code AS (
+            SELECT DISTINCT
+                i.trade_date,
+                i.code,
+                '{missing_industry_rule.issue_type}' AS issue_type,
+                '{missing_industry_rule.issue_severity}' AS issue_severity,
+                {str(missing_industry_rule.usable_for_vpa).upper()} AS usable_for_vpa,
+                {str(missing_industry_rule.usable_for_ml_feature).upper()} AS usable_for_ml_feature,
+                {str(missing_industry_rule.usable_for_ml_label).upper()} AS usable_for_ml_label,
+                {str(missing_industry_rule.usable_for_backtest).upper()} AS usable_for_backtest,
+                {str(missing_industry_rule.execution_restricted).upper()} AS execution_restricted,
+                i.trade_date AS affected_start,
+                i.trade_date AS affected_end,
+                'industry_code is missing and standardized to UNKNOWN; industry attribution and portfolio constraints should handle UNKNOWN explicitly' AS issue_detail
+            FROM missing_industry_code_base AS i
         ),
         unresolved_jump_base AS (
             SELECT DISTINCT
@@ -219,6 +273,8 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
         ),
         unioned AS (
             SELECT * FROM missing_limit
+            UNION ALL
+            SELECT * FROM missing_industry_code
             UNION ALL
             SELECT * FROM unresolved_jump
         ),
@@ -457,6 +513,8 @@ def _data_quality_usability_issue_counts(db_path: Path) -> dict[str, int]:
             SELECT
                 sum(CASE WHEN issue_type = 'MISSING_LIMIT' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_type = 'UNRESOLVED_ADJ_FACTOR_JUMP' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_type = 'MISSING_INDUSTRY_CODE' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_severity = 'LOW' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_severity = 'MEDIUM' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_severity = 'HIGH' THEN 1 ELSE 0 END),
                 sum(CASE WHEN NOT usable_for_vpa THEN 1 ELSE 0 END),
@@ -470,6 +528,8 @@ def _data_quality_usability_issue_counts(db_path: Path) -> dict[str, int]:
         keys = (
             "missing_limit_count",
             "unresolved_adj_factor_jump_count",
+            "missing_industry_code_count",
+            "low_issue_count",
             "medium_issue_count",
             "high_issue_count",
             "unusable_for_vpa_count",
@@ -487,6 +547,8 @@ def _empty_data_quality_usability_issue_counts() -> dict[str, int]:
     return {
         "missing_limit_count": 0,
         "unresolved_adj_factor_jump_count": 0,
+        "missing_industry_code_count": 0,
+        "low_issue_count": 0,
         "medium_issue_count": 0,
         "high_issue_count": 0,
         "unusable_for_vpa_count": 0,
