@@ -1335,7 +1335,15 @@ def _build_tradeability_state_daily(
         WITH suspend_key AS (
             SELECT
                 ts_code,
-                trade_date
+                trade_date,
+                TRUE AS has_suspend_event,
+                bool_or(
+                    suspend_type IN ('S', '停牌')
+                    AND (
+                        COALESCE(suspend_timing, '') = ''
+                        OR suspend_timing LIKE '%全天%'
+                    )
+                ) AS has_full_day_suspend_event
             FROM raw_suspend_d
             WHERE ts_code IS NOT NULL
               AND trade_date IS NOT NULL
@@ -1356,8 +1364,10 @@ def _build_tradeability_state_daily(
             d.security_id,
             d.trade_date,
             CASE
-                WHEN s.ts_code IS NOT NULL THEN TRUE
                 WHEN d.open IS NULL OR d.open <= 0.0 THEN TRUE
+                WHEN COALESCE(s.has_full_day_suspend_event, FALSE)
+                 AND COALESCE(d.volume_shares, 0.0) = 0.0
+                 AND COALESCE(d.turnover_value_cny, 0.0) = 0.0 THEN TRUE
                 ELSE FALSE
             END AS is_suspended,
             l.up_limit,
@@ -1371,7 +1381,7 @@ def _build_tradeability_state_daily(
                 ELSE FALSE
             END AS is_limit_down_open_lock,
             CASE
-                WHEN s.ts_code IS NOT NULL OR l.ts_code IS NOT NULL THEN 'official'
+                WHEN COALESCE(s.has_suspend_event, FALSE) OR l.ts_code IS NOT NULL THEN 'official'
                 ELSE 'ohlc_fallback'
             END AS source_priority
         FROM daily_bar_pit AS d

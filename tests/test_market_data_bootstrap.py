@@ -785,10 +785,92 @@ class MarketDataBootstrapTest(unittest.TestCase):
                 tradeability_rows,
                 [
                     ("000001.SZ", "20240103", False, 11.22, 9.18, False, False, "official"),
-                    ("300001.SZ", "20240102", True, None, None, False, False, "official"),
+                    ("300001.SZ", "20240102", False, None, None, False, False, "official"),
                 ],
             )
             conn.close()
+
+    def test_build_research_source_db_marks_only_zero_volume_full_day_suspensions_paused(self) -> None:
+        from alpha_data_local.market_data_bootstrap import build_research_source_db
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            source_db = temp_root / "source.duckdb"
+            target_db = temp_root / "target.duckdb"
+            _create_source_db(source_db)
+            conn = duckdb.connect(str(source_db))
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO raw_suspend_d VALUES
+                    ('000001.SZ', '20240102', '', 'R',
+                     'tushare.suspend_d', TIMESTAMP '2026-04-22 15:00:00'),
+                    ('688001.SH', '20240102', '09:30-10:00', 'S',
+                     'tushare.suspend_d', TIMESTAMP '2026-04-22 15:00:00')
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO raw_kline_unadj VALUES
+                    ('000001.SZ', '20240104', 10.4, 10.4, 10.4, 10.4, 10.4,
+                     0.0, 0.0, 0.0, 0.0, 'tushare.daily',
+                     TIMESTAMP '2026-04-22 15:00:00')
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO raw_adj_factor VALUES
+                    ('000001.SZ', '20240104', 1.6, 'tushare.adj_factor',
+                     TIMESTAMP '2026-04-22 15:00:00')
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO raw_daily_basic VALUES
+                    ('000001.SZ', '20240104', 10.4, 0.0, 0.0, 0.0, 8.1, 7.9, 1.2,
+                     2.3, 2.2, 0.5, 0.4, 1010.0, 910.0, 810.0, 12100.0, 9100.0,
+                     'tushare.daily_basic', TIMESTAMP '2026-04-22 15:00:00')
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO raw_suspend_d VALUES
+                    ('000001.SZ', '20240104', '全天停牌', 'S',
+                     'tushare.suspend_d', TIMESTAMP '2026-04-22 15:00:00')
+                    """
+                )
+            finally:
+                conn.close()
+
+            build_research_source_db(source_db, target_db)
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT security_id, trade_date, is_suspended
+                    FROM tradeability_state_daily
+                    WHERE (security_id, trade_date) IN (
+                        ('000001.SZ', '20240102'),
+                        ('300001.SZ', '20240102'),
+                        ('688001.SH', '20240102'),
+                        ('000001.SZ', '20240104')
+                    )
+                    ORDER BY security_id, trade_date
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+            self.assertEqual(
+                rows,
+                [
+                    ("000001.SZ", "20240102", False),
+                    ("000001.SZ", "20240104", True),
+                    ("300001.SZ", "20240102", False),
+                    ("688001.SH", "20240102", False),
+                ],
+            )
 
     def test_build_research_source_db_deduplicates_official_tradeability_keys(self) -> None:
         from alpha_data_local.market_data_bootstrap import build_research_source_db

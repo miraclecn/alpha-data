@@ -46,7 +46,7 @@
 - `amount`: `daily_bar_pit.turnover_value_cny`
 - `turnover_rate`: `daily_bar_pit.turnover_rate_pct`
 - `is_st`: `daily_bar_pit.is_st`
-- `is_paused`: `tradeability_state_daily`
+- `is_paused`: `tradeability_state_daily`; true only for a full-day no-trade suspension represented in the normalized bar. Resume records and intraday suspension windows do not make this field true.
 - `limit_up/limit_down`: official tradeability limits normalized to the same price basis as `open/high/low/close/prev_close`; unadjusted rows multiply limits by `daily_bar_pit.adj_factor`, while `qfq_fallback` rows keep the fallback price basis
 - `industry_code/industry_name`: `industry_classification_pit` PIT join. When `industry_code` exists and `industry_name` is unavailable, `industry_name` falls back to `industry_code`. When no PIT industry classification matches, both fields are standardized to `UNKNOWN`.
 
