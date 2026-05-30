@@ -1004,9 +1004,123 @@ def _build_corporate_action_ledger(
             FROM implemented
             WHERE share_ratio IS NOT NULL
               AND share_ratio > 0.0
+        ),
+        jumps AS (
+            SELECT
+                security_id,
+                trade_date,
+                lag(trade_date) OVER (
+                    PARTITION BY security_id
+                    ORDER BY trade_date
+                ) AS previous_trade_date,
+                close,
+                lag(close) OVER (
+                    PARTITION BY security_id
+                    ORDER BY trade_date
+                ) AS previous_close,
+                pre_close,
+                adj_factor,
+                lag(adj_factor) OVER (
+                    PARTITION BY security_id
+                    ORDER BY trade_date
+                ) AS previous_adj_factor
+            FROM daily_bar_pit
+            WHERE COALESCE(price_basis, 'unadjusted') = 'unadjusted'
+              AND adj_factor IS NOT NULL
+              AND adj_factor > 0.0
+        ),
+        unresolved_jumps AS (
+            SELECT
+                j.security_id,
+                j.previous_trade_date,
+                j.trade_date,
+                j.adj_factor / NULLIF(j.previous_adj_factor, 0.0) AS factor_ratio,
+                abs(
+                    (
+                        j.adj_factor / NULLIF(j.previous_adj_factor, 0.0)
+                    ) / NULLIF(j.previous_close / NULLIF(j.pre_close, 0.0), 0.0) - 1.0
+                ) AS factor_pre_close_basis_diff
+            FROM jumps AS j
+            WHERE j.previous_trade_date IS NOT NULL
+              AND j.previous_adj_factor IS NOT NULL
+              AND j.previous_adj_factor > 0.0
+              AND abs((j.adj_factor / NULLIF(j.previous_adj_factor, 0.0)) - 1.0) > 0.001
+              AND NOT EXISTS (
+                SELECT 1
+                FROM action_rows AS c
+                WHERE c.security_id = j.security_id
+                  AND (
+                    (
+                        c.ex_date IS NOT NULL
+                        AND regexp_matches(CAST(c.ex_date AS VARCHAR), '^[0-9]{8}$')
+                        AND CAST(c.ex_date AS VARCHAR) > j.previous_trade_date
+                        AND CAST(c.ex_date AS VARCHAR) <= j.trade_date
+                    )
+                    OR (
+                        c.book_date IS NOT NULL
+                        AND regexp_matches(CAST(c.book_date AS VARCHAR), '^[0-9]{8}$')
+                        AND CAST(c.book_date AS VARCHAR) > j.previous_trade_date
+                        AND CAST(c.book_date AS VARCHAR) <= j.trade_date
+                    )
+                  )
+              )
+        ),
+        unresolved_with_dividend_context AS (
+            SELECT
+                u.security_id,
+                u.previous_trade_date,
+                u.trade_date,
+                u.factor_ratio,
+                u.factor_pre_close_basis_diff,
+                EXISTS (
+                    SELECT 1
+                    FROM raw_dividend AS r
+                    WHERE r.ts_code = u.security_id
+                      AND r.div_proc <> '实施'
+                      AND r.ex_date = u.trade_date
+                ) AS has_same_date_nonimplemented_dividend,
+                (
+                    SELECT min(
+                        abs(
+                            date_diff(
+                                'day',
+                                strptime(r.ex_date, '%Y%m%d'),
+                                strptime(u.trade_date, '%Y%m%d')
+                            )
+                        )
+                    )
+                    FROM raw_dividend AS r
+                    WHERE r.ts_code = u.security_id
+                      AND r.div_proc = '实施'
+                      AND r.ex_date IS NOT NULL
+                      AND regexp_matches(r.ex_date, '^[0-9]{8}$')
+                ) AS nearest_implemented_dividend_days
+            FROM unresolved_jumps AS u
+        ),
+        inferred_repair_rows AS (
+            SELECT
+                security_id || ':' || trade_date || ':inferred_adj_factor_repair' AS action_id,
+                security_id,
+                'inferred_adj_factor_repair' AS action_type,
+                previous_trade_date AS record_date,
+                trade_date AS book_date,
+                trade_date AS ex_date,
+                0.0 AS cash_per_share,
+                0.0 AS share_ratio,
+                'derived.adj_factor_reconciliation' AS source_table
+            FROM unresolved_with_dividend_context
+            WHERE has_same_date_nonimplemented_dividend
+               OR nearest_implemented_dividend_days BETWEEN 1 AND 30
+               OR (
+                    factor_pre_close_basis_diff <= 0.001
+                    AND nearest_implemented_dividend_days BETWEEN 1 AND 90
+               )
         )
         SELECT *
         FROM action_rows
+        UNION ALL
+        SELECT *
+        FROM inferred_repair_rows
         """
     )
 
