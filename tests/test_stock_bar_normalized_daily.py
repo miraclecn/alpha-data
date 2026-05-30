@@ -60,3 +60,55 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
             self.assertEqual(row, (None, None))
             conn.close()
 
+    def test_normalized_view_uses_one_canonical_industry_level_per_bar(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+
+            conn = duckdb.connect(str(supplemental_db))
+            conn.execute("ALTER TABLE industry_classification_pit ADD COLUMN industry_name VARCHAR")
+            conn.execute("DELETE FROM industry_classification_pit WHERE security_id='000001.SZ'")
+            conn.execute(
+                """
+                INSERT INTO industry_classification_pit (
+                    security_id,
+                    industry_schema,
+                    industry_code,
+                    industry_name,
+                    effective_at,
+                    removed_at
+                ) VALUES
+                ('000001.SZ', 'sw2021_l1', '801780.SI', '银行', '20200101', NULL),
+                ('000001.SZ', 'sw2021_l2', '801783.SI', '股份制银行', '20200101', NULL),
+                ('000001.SZ', 'sw2021_l3', '857831.SI', '股份制银行III', '20200101', NULL)
+                """
+            )
+            conn.close()
+
+            build_research_source_db(source_db, target_db, supplemental_db)
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            try:
+                counts = conn.execute(
+                    """
+                    SELECT count(*), count(DISTINCT code || ':' || trade_date)
+                    FROM stock_bar_normalized_daily
+                    WHERE code='000001.SZ'
+                      AND trade_date BETWEEN '20240102' AND '20240103'
+                    """
+                ).fetchone()
+                industry_row = conn.execute(
+                    """
+                    SELECT industry_code, industry_name
+                    FROM stock_bar_normalized_daily
+                    WHERE code='000001.SZ' AND trade_date='20240102'
+                    """
+                ).fetchone()
+            finally:
+                conn.close()
+
+            self.assertEqual(counts, (2, 2))
+            self.assertEqual(industry_row, ("801780.SI", "银行"))

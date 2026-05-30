@@ -1350,6 +1350,29 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
     conn.execute(
         """
         CREATE OR REPLACE VIEW stock_bar_normalized_daily AS
+        WITH industry_match AS (
+            SELECT
+                d.security_id,
+                d.trade_date,
+                i.industry_code,
+                i.industry_name,
+                row_number() OVER (
+                    PARTITION BY d.security_id, d.trade_date
+                    ORDER BY
+                        CASE
+                            WHEN i.industry_schema = 'sw2021_l1' THEN 1
+                            WHEN i.industry_schema LIKE '%_l1' THEN 2
+                            ELSE 3
+                        END,
+                        i.industry_schema,
+                        i.industry_code
+                ) AS rn
+            FROM daily_bar_pit AS d
+            INNER JOIN industry_classification_pit AS i
+                ON i.security_id = d.security_id
+               AND d.trade_date >= i.effective_at
+               AND (i.removed_at IS NULL OR d.trade_date < i.removed_at)
+        )
         SELECT
             d.trade_date AS trade_date,
             d.security_id AS code,
@@ -1371,10 +1394,10 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
         LEFT JOIN tradeability_state_daily AS t
             ON t.security_id = d.security_id
            AND t.trade_date = d.trade_date
-        LEFT JOIN industry_classification_pit AS i
+        LEFT JOIN industry_match AS i
             ON i.security_id = d.security_id
-           AND d.trade_date >= i.effective_at
-           AND (i.removed_at IS NULL OR d.trade_date < i.removed_at)
+           AND i.trade_date = d.trade_date
+           AND i.rn = 1
         """
     )
 
