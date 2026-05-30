@@ -91,6 +91,32 @@ def materialize_data_quality_usability_flags(db_path: Path | str) -> dict[str, A
 
 
 def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> None:
+    if not _table_exists(conn, "corporate_action_exception_ledger"):
+        conn.execute(
+            """
+            CREATE TEMP VIEW corporate_action_exception_ledger AS
+            SELECT
+                NULL::VARCHAR AS exception_id,
+                NULL::VARCHAR AS security_id,
+                NULL::VARCHAR AS previous_trade_date,
+                NULL::VARCHAR AS trade_date,
+                NULL::DOUBLE AS previous_adj_factor,
+                NULL::DOUBLE AS current_adj_factor,
+                NULL::DOUBLE AS factor_ratio,
+                NULL::DOUBLE AS abs_factor_change,
+                NULL::DOUBLE AS previous_close,
+                NULL::DOUBLE AS pre_close,
+                NULL::DOUBLE AS pre_close_factor_ratio,
+                NULL::DOUBLE AS factor_pre_close_basis_diff,
+                NULL::VARCHAR AS magnitude_bucket,
+                NULL::VARCHAR AS severity,
+                NULL::BOOLEAN AS has_suspend_window,
+                NULL::VARCHAR AS triage_class,
+                NULL::VARCHAR AS recommended_action,
+                NULL::VARCHAR AS source_table
+            WHERE FALSE
+            """
+        )
     missing_limit_rule = data_quality_usability_rule(
         DataQualityIssueType.MISSING_LIMIT.value
     )
