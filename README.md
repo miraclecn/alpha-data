@@ -81,6 +81,8 @@ See [VPA/ML Consumer Contract](/home/nan/alpha-data-local/docs/vpa_ml_consumer_c
 Downstream VPA/VPA-ML consumers should use `data_quality_usability_flags` from the
 quality audit path to exclude quarantined adjustment-factor windows and restrict
 execution when limit prices are missing.
+The normalized `limit_up` and `limit_down` fields are adjusted to the same price
+basis as normalized OHLC; raw execution limits remain in `tradeability_state_daily`.
 
 The server exposes:
 

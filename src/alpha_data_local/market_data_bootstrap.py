@@ -664,17 +664,19 @@ def _materialize_optional_raw_event_table(
     *,
     table_name: str,
 ) -> bool:
-    source_alias = _preferred_attached_source(conn, table_name)
-    if source_alias is None:
+    source_aliases = _attached_sources_with_table(conn, table_name)
+    if not source_aliases:
         _create_empty_raw_event_table(conn, table_name)
         return False
-    columns = _table_columns(conn, source_alias, table_name)
     required_columns = _raw_event_required_columns(table_name)
-    missing_columns = sorted(required_columns - columns)
-    if missing_columns:
-        raise ValueError(
-            f"{source_alias}.{table_name} is missing required columns: {', '.join(missing_columns)}"
-        )
+    for source_alias in source_aliases:
+        columns = _table_columns(conn, source_alias, table_name)
+        missing_columns = sorted(required_columns - columns)
+        if missing_columns:
+            raise ValueError(
+                f"{source_alias}.{table_name} is missing required columns: {', '.join(missing_columns)}"
+            )
+    source_alias = source_aliases[0]
     if table_name == "raw_dividend":
         conn.execute(
             f"""
@@ -700,17 +702,54 @@ def _materialize_optional_raw_event_table(
         )
         return True
     if table_name == "raw_stk_limit":
+        source_selects = []
+        for source_alias in source_aliases:
+            source_rank = 1 if source_alias == "source" else 2
+            source_selects.append(
+                f"""
+                SELECT
+                    CAST(ts_code AS VARCHAR) AS ts_code,
+                    CAST(trade_date AS VARCHAR) AS trade_date,
+                    CAST(up_limit AS DOUBLE) AS up_limit,
+                    CAST(down_limit AS DOUBLE) AS down_limit,
+                    COALESCE(CAST(source_table AS VARCHAR), 'raw_stk_limit') AS source_table,
+                    ingested_at,
+                    {source_rank} AS source_rank
+                FROM {source_alias}.raw_stk_limit
+                """
+            )
+        union_sql = "\nUNION ALL\n".join(source_selects)
         conn.execute(
             f"""
             CREATE OR REPLACE TABLE raw_stk_limit AS
+            WITH unioned AS (
+                {union_sql}
+            ),
+            ranked AS (
+                SELECT
+                    ts_code,
+                    trade_date,
+                    up_limit,
+                    down_limit,
+                    source_table,
+                    ingested_at,
+                    row_number() OVER (
+                        PARTITION BY ts_code, trade_date
+                        ORDER BY ingested_at DESC NULLS LAST, source_rank
+                    ) AS rn
+                FROM unioned
+                WHERE ts_code IS NOT NULL
+                  AND trade_date IS NOT NULL
+            )
             SELECT
-                CAST(ts_code AS VARCHAR) AS ts_code,
-                CAST(trade_date AS VARCHAR) AS trade_date,
-                CAST(up_limit AS DOUBLE) AS up_limit,
-                CAST(down_limit AS DOUBLE) AS down_limit,
-                COALESCE(CAST(source_table AS VARCHAR), 'raw_stk_limit') AS source_table,
+                ts_code,
+                trade_date,
+                up_limit,
+                down_limit,
+                source_table,
                 ingested_at
-            FROM {source_alias}.raw_stk_limit
+            FROM ranked
+            WHERE rn = 1
             """
         )
         return True
@@ -1386,8 +1425,8 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
             d.turnover_rate_pct AS turnover_rate,
             COALESCE(d.is_st, FALSE) AS is_st,
             COALESCE(t.is_suspended, FALSE) AS is_paused,
-            t.up_limit AS limit_up,
-            t.down_limit AS limit_down,
+            t.up_limit * d.adj_factor AS limit_up,
+            t.down_limit * d.adj_factor AS limit_down,
             i.industry_code AS industry_code,
             i.industry_name AS industry_name
         FROM daily_bar_pit AS d
@@ -1407,6 +1446,14 @@ def _preferred_attached_source(conn: Any, table_name: str) -> str | None:
         if _table_exists(conn, database_name, table_name):
             return database_name
     return None
+
+
+def _attached_sources_with_table(conn: Any, table_name: str) -> list[str]:
+    return [
+        database_name
+        for database_name in ("supplemental", "source")
+        if _table_exists(conn, database_name, table_name)
+    ]
 
 
 def _table_exists(conn: Any, database_name: str, table_name: str) -> bool:

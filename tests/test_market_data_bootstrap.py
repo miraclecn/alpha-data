@@ -837,6 +837,71 @@ class MarketDataBootstrapTest(unittest.TestCase):
             finally:
                 conn.close()
 
+    def test_build_research_source_db_merges_source_and_supplemental_limit_prices(self) -> None:
+        from alpha_data_local.market_data_bootstrap import build_research_source_db
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            source_db = temp_root / "source.duckdb"
+            supplemental_db = temp_root / "supplemental.duckdb"
+            target_db = temp_root / "target.duckdb"
+            _create_source_db(source_db)
+            _create_supplemental_pit_db(supplemental_db)
+
+            conn = duckdb.connect(str(supplemental_db))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE raw_stk_limit (
+                        ts_code VARCHAR,
+                        trade_date VARCHAR,
+                        up_limit DOUBLE,
+                        down_limit DOUBLE,
+                        source_table VARCHAR,
+                        ingested_at TIMESTAMP
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    INSERT INTO raw_stk_limit VALUES
+                    ('300001.SZ', '20240102', 22.55, 18.45,
+                     'supplemental.stk_limit', TIMESTAMP '2026-04-22 14:00:00')
+                    """
+                )
+            finally:
+                conn.close()
+
+            build_research_source_db(
+                source_db,
+                target_db,
+                supplemental_db=supplemental_db,
+            )
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            try:
+                limit_rows = conn.execute(
+                    """
+                    SELECT security_id, trade_date, up_limit, down_limit
+                    FROM tradeability_state_daily
+                    WHERE (security_id, trade_date) IN (
+                        ('000001.SZ', '20240103'),
+                        ('300001.SZ', '20240102')
+                    )
+                    ORDER BY security_id, trade_date
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+            self.assertEqual(
+                limit_rows,
+                [
+                    ("000001.SZ", "20240103", 11.22, 9.18),
+                    ("300001.SZ", "20240102", 22.55, 18.45),
+                ],
+            )
+
     def test_build_research_source_db_imports_staged_pit_reference_tables(self) -> None:
         from alpha_data_local.market_data_bootstrap import build_research_source_db
 

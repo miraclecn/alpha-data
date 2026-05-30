@@ -32,8 +32,16 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
             self.assertEqual(row[1], "000001.SZ")
             self.assertEqual(row[2], "20240103")
             self.assertFalse(row[3])
-            self.assertAlmostEqual(row[4], 11.22)
-            self.assertAlmostEqual(row[5], 9.18)
+            self.assertAlmostEqual(row[4], 17.952)
+            self.assertAlmostEqual(row[5], 14.688)
+            tradeability_row = conn.execute(
+                """
+                SELECT up_limit, down_limit
+                FROM tradeability_state_daily
+                WHERE security_id='000001.SZ' AND trade_date='20240103'
+                """
+            ).fetchone()
+            self.assertEqual(tradeability_row, (11.22, 9.18))
             conn.close()
 
     def test_normalized_view_handles_missing_industry_rows(self) -> None:

@@ -46,7 +46,8 @@
 - `amount`: `daily_bar_pit.turnover_value_cny`
 - `turnover_rate`: `daily_bar_pit.turnover_rate_pct`
 - `is_st`: `daily_bar_pit.is_st`
-- `is_paused/limit_up/limit_down`: `tradeability_state_daily`
+- `is_paused`: `tradeability_state_daily`
+- `limit_up/limit_down`: official tradeability limits multiplied by `daily_bar_pit.adj_factor`, so they are on the same adjusted price basis as `open/high/low/close/prev_close`
 - `industry_code/industry_name`: `industry_classification_pit` PIT join
 
 ## 6. Fields intentionally not provided by alpha-data
@@ -92,6 +93,7 @@
 ## 9. Known limitations
 
 - Industry naming depends on staged PIT data completeness.
+- `industry_name` is optional; reports should fall back to `industry_code` when names are unavailable.
 - Some tradeability states can still fall back to OHLC-derived heuristics when official rows are absent.
 - `data_quality_usability_flags` is a source-data contract, not a strategy signal.
 - Alpha-data does not generate VPA labels, future-return labels, predictions, portfolios, orders, positions, or NAV.
