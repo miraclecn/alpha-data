@@ -42,6 +42,10 @@ class TradeabilityQualityGateTest(unittest.TestCase):
             payload = json.loads(audit_json.read_text(encoding="utf-8"))
             self.assertIn("official_ratio", payload["summary"])
             self.assertIn("fallback_ratio", payload["summary"])
+            self.assertIn("missing_limit_count", payload["summary"])
+            self.assertIn("unresolved_adj_factor_jump_count", payload["summary"])
+            self.assertIn("medium_issue_count", payload["summary"])
+            self.assertIn("high_issue_count", payload["summary"])
 
     def test_quality_audit_can_fail_on_threshold(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -73,4 +77,3 @@ class TradeabilityQualityGateTest(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(result.returncode, 0)
-

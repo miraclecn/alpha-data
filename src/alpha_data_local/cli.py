@@ -136,6 +136,9 @@ def main(argv: list[str] | None = None) -> None:
             output_path=Path(args.output),
             min_official_ratio=args.min_official_ratio,
             fail_on_missing_limit=args.fail_on_missing_limit,
+            fail_on_high_severity=args.fail_on_high_severity,
+            max_unresolved_adj_factor_jump=args.max_unresolved_adj_factor_jump,
+            max_missing_limit=args.max_missing_limit,
         )
         _dump_json(report)
         if not report["ok"]:
@@ -255,6 +258,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     quality_cmd.add_argument("--min-official-ratio", type=float, default=None)
     quality_cmd.add_argument("--fail-on-missing-limit", action="store_true")
+    quality_cmd.add_argument("--fail-on-high-severity", action="store_true")
+    quality_cmd.add_argument("--max-unresolved-adj-factor-jump", type=int, default=None)
+    quality_cmd.add_argument("--max-missing-limit", type=int, default=None)
 
     contract_cmd = subparsers.add_parser(
         "check-research-source-contract",

@@ -335,13 +335,18 @@ def write_market_data_quality_audit(
     output_path: Path | str,
     min_official_ratio: float | None = None,
     fail_on_missing_limit: bool = False,
+    fail_on_high_severity: bool = False,
+    max_unresolved_adj_factor_jump: int | None = None,
+    max_missing_limit: int | None = None,
 ) -> dict[str, Any]:
     source_path = Path(source_db).expanduser().resolve()
     target_path = Path(output_path).expanduser()
     target_path.parent.mkdir(parents=True, exist_ok=True)
+    materialize_data_quality_usability_flags(source_path)
     summary = summarize_market_data_quality(source_path)
     tradeability_missing_limit_rows = _tradeability_missing_limit_rows(source_path)
     tradeability_missing_suspend_rows = _tradeability_missing_suspend_rows(source_path)
+    issue_counts = _data_quality_usability_issue_counts(source_path)
     tradeability_total_rows = summary.tradeability_rows
     official_ratio = (
         summary.tradeability_official_rows / tradeability_total_rows
@@ -365,6 +370,26 @@ def write_market_data_quality_audit(
             failures.append(msg)
         else:
             warnings.append(msg)
+    if fail_on_high_severity and issue_counts["high_issue_count"] > 0:
+        failures.append(f"high_issue_count={issue_counts['high_issue_count']}")
+    if (
+        max_unresolved_adj_factor_jump is not None
+        and issue_counts["unresolved_adj_factor_jump_count"]
+        > max_unresolved_adj_factor_jump
+    ):
+        failures.append(
+            "unresolved_adj_factor_jump_count="
+            f"{issue_counts['unresolved_adj_factor_jump_count']} exceeds "
+            f"{max_unresolved_adj_factor_jump}"
+        )
+    if (
+        max_missing_limit is not None
+        and issue_counts["missing_limit_count"] > max_missing_limit
+    ):
+        failures.append(
+            f"missing_limit_count={issue_counts['missing_limit_count']} exceeds "
+            f"{max_missing_limit}"
+        )
     payload = {
         "artifact_type": "market_data_quality_audit",
         "schema_version": 1,
@@ -377,6 +402,7 @@ def write_market_data_quality_audit(
             "tradeability_missing_suspend_rows": tradeability_missing_suspend_rows,
             "official_ratio": official_ratio,
             "fallback_ratio": fallback_ratio,
+            **issue_counts,
         },
         "warnings": warnings,
         "failures": failures,
@@ -392,6 +418,56 @@ def write_market_data_quality_audit(
         "warnings": warnings,
         "failures": failures,
         "ok": len(failures) == 0,
+    }
+
+
+def _data_quality_usability_issue_counts(db_path: Path) -> dict[str, int]:
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        if not _table_exists(conn, "data_quality_usability_flags"):
+            return _empty_data_quality_usability_issue_counts()
+        row = conn.execute(
+            """
+            SELECT
+                sum(CASE WHEN issue_type = 'MISSING_LIMIT' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_type = 'UNRESOLVED_ADJ_FACTOR_JUMP' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_severity = 'MEDIUM' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_severity = 'HIGH' THEN 1 ELSE 0 END),
+                sum(CASE WHEN NOT usable_for_vpa THEN 1 ELSE 0 END),
+                sum(CASE WHEN NOT usable_for_ml_feature THEN 1 ELSE 0 END),
+                sum(CASE WHEN NOT usable_for_ml_label THEN 1 ELSE 0 END),
+                sum(CASE WHEN NOT usable_for_backtest THEN 1 ELSE 0 END),
+                sum(CASE WHEN execution_restricted THEN 1 ELSE 0 END)
+            FROM data_quality_usability_flags
+            """
+        ).fetchone()
+        keys = (
+            "missing_limit_count",
+            "unresolved_adj_factor_jump_count",
+            "medium_issue_count",
+            "high_issue_count",
+            "unusable_for_vpa_count",
+            "unusable_for_ml_feature_count",
+            "unusable_for_ml_label_count",
+            "unusable_for_backtest_count",
+            "execution_restricted_count",
+        )
+        return {key: int(value or 0) for key, value in zip(keys, row)}
+    finally:
+        conn.close()
+
+
+def _empty_data_quality_usability_issue_counts() -> dict[str, int]:
+    return {
+        "missing_limit_count": 0,
+        "unresolved_adj_factor_jump_count": 0,
+        "medium_issue_count": 0,
+        "high_issue_count": 0,
+        "unusable_for_vpa_count": 0,
+        "unusable_for_ml_feature_count": 0,
+        "unusable_for_ml_label_count": 0,
+        "unusable_for_backtest_count": 0,
+        "execution_restricted_count": 0,
     }
 
 

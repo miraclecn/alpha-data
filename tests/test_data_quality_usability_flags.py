@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import datetime
+import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -150,3 +152,109 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
             ).days
             self.assertGreater(calendar_days, 60)
 
+    def test_audit_cli_outputs_usability_counts_and_defaults_to_success(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            db_path = root / "research_source.duckdb"
+            output_json = root / "quality.json"
+            create_data_quality_usability_fixture(db_path)
+
+            result = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "alpha_data_local",
+                    "audit-market-data-quality",
+                    "--db",
+                    str(db_path),
+                    "--output-json",
+                    str(output_json),
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={"PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            payload = json.loads(output_json.read_text(encoding="utf-8"))
+            summary = payload["summary"]
+            self.assertEqual(summary["missing_limit_count"], 1)
+            self.assertEqual(summary["unresolved_adj_factor_jump_count"], 1)
+            self.assertEqual(summary["medium_issue_count"], 1)
+            self.assertEqual(summary["high_issue_count"], 1)
+            self.assertEqual(summary["unusable_for_vpa_count"], 1)
+            self.assertEqual(summary["unusable_for_ml_feature_count"], 1)
+            self.assertEqual(summary["unusable_for_ml_label_count"], 1)
+            self.assertEqual(summary["unusable_for_backtest_count"], 2)
+            self.assertEqual(summary["execution_restricted_count"], 2)
+
+    def test_audit_cli_can_fail_on_high_severity_or_thresholds(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            db_path = root / "research_source.duckdb"
+            output_json = root / "quality.json"
+            create_data_quality_usability_fixture(db_path)
+
+            result = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "alpha_data_local",
+                    "audit-market-data-quality",
+                    "--db",
+                    str(db_path),
+                    "--output-json",
+                    str(output_json),
+                    "--fail-on-high-severity",
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={"PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+            result = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "alpha_data_local",
+                    "audit-market-data-quality",
+                    "--db",
+                    str(db_path),
+                    "--output-json",
+                    str(output_json),
+                    "--max-unresolved-adj-factor-jump",
+                    "0",
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={"PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)
+
+            result = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "alpha_data_local",
+                    "audit-market-data-quality",
+                    "--db",
+                    str(db_path),
+                    "--output-json",
+                    str(output_json),
+                    "--max-missing-limit",
+                    "0",
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={"PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertNotEqual(result.returncode, 0)

@@ -208,6 +208,14 @@ def create_data_quality_usability_fixture(target_db: Path) -> dict[str, str]:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE corporate_action_ledger (
+                security_id VARCHAR,
+                ex_date VARCHAR
+            )
+            """
+        )
 
         trading_days: list[str] = []
         current = date(2024, 1, 2)
