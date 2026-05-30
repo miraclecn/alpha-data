@@ -52,6 +52,18 @@ class DataQualityUsabilityRulesTest(unittest.TestCase):
         self.assertTrue(rule.usable_for_backtest)
         self.assertFalse(rule.execution_restricted)
 
+    def test_incomplete_trading_date_rule_blocks_downstream_daily_use(self) -> None:
+        rule = data_quality_usability_rule(
+            DataQualityIssueType.INCOMPLETE_TRADING_DATE.value
+        )
+
+        self.assertEqual(rule.issue_severity, "HIGH")
+        self.assertFalse(rule.usable_for_vpa)
+        self.assertFalse(rule.usable_for_ml_feature)
+        self.assertFalse(rule.usable_for_ml_label)
+        self.assertFalse(rule.usable_for_backtest)
+        self.assertTrue(rule.execution_restricted)
+
     def test_unknown_issue_type_raises_clear_error(self) -> None:
         with self.assertRaisesRegex(ValueError, "Unsupported data quality issue type"):
             data_quality_usability_rule("UNKNOWN")
@@ -240,6 +252,107 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
                 - datetime.strptime(affected_start, "%Y%m%d")
             ).days
             self.assertGreater(calendar_days, 60)
+
+    def test_incomplete_trading_date_flags_present_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "research_source.duckdb"
+            conn = duckdb.connect(str(db_path))
+            try:
+                conn.execute(
+                    """
+                    CREATE TABLE daily_bar_pit (
+                        security_id VARCHAR,
+                        trade_date VARCHAR
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE tradeability_state_daily (
+                        security_id VARCHAR,
+                        trade_date VARCHAR,
+                        up_limit DOUBLE,
+                        down_limit DOUBLE
+                    )
+                    """
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE corporate_action_exception_ledger (
+                        security_id VARCHAR,
+                        trade_date VARCHAR,
+                        previous_trade_date VARCHAR,
+                        factor_ratio DOUBLE,
+                        triage_class VARCHAR
+                    )
+                    """
+                )
+                for trade_date, codes in (
+                    ("20240102", ("AAA", "BBB", "CCC")),
+                    ("20240103", ("AAA",)),
+                    ("20240104", ("AAA", "BBB", "CCC")),
+                ):
+                    for code in codes:
+                        conn.execute(
+                            "INSERT INTO daily_bar_pit VALUES (?, ?)",
+                            [code, trade_date],
+                        )
+                        conn.execute(
+                            "INSERT INTO tradeability_state_daily VALUES (?, ?, 11.0, 9.0)",
+                            [code, trade_date],
+                        )
+                conn.execute(
+                    """
+                    CREATE VIEW stock_bar_normalized_daily AS
+                    SELECT
+                        trade_date,
+                        security_id AS code,
+                        'bank' AS industry_code
+                    FROM daily_bar_pit
+                    """
+                )
+            finally:
+                conn.close()
+
+            materialize_data_quality_usability_flags(db_path)
+
+            conn = duckdb.connect(str(db_path), read_only=True)
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        trade_date,
+                        code,
+                        issue_severity,
+                        usable_for_vpa,
+                        usable_for_ml_feature,
+                        usable_for_ml_label,
+                        usable_for_backtest,
+                        execution_restricted,
+                        affected_start,
+                        affected_end,
+                        issue_detail
+                    FROM data_quality_usability_flags
+                    WHERE issue_type='INCOMPLETE_TRADING_DATE'
+                    """
+                ).fetchall()
+            finally:
+                conn.close()
+
+            self.assertEqual(len(rows), 1)
+            self.assertEqual(rows[0][:10], (
+                "20240103",
+                "AAA",
+                "HIGH",
+                False,
+                False,
+                False,
+                False,
+                True,
+                "20240103",
+                "20240103",
+            ))
+            self.assertIn("row_count=1", rows[0][10])
 
     def test_audit_cli_outputs_usability_counts_and_defaults_to_success(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

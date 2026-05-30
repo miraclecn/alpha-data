@@ -28,7 +28,7 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
                 WHERE code='000001.SZ' AND trade_date='20240103'
                 """
             ).fetchone()
-            self.assertAlmostEqual(row[0], 16.32)
+            self.assertAlmostEqual(row[0], 15.3)
             self.assertEqual(row[1], "000001.SZ")
             self.assertEqual(row[2], "20240103")
             self.assertFalse(row[3])
@@ -43,6 +43,74 @@ class StockBarNormalizedDailyTest(unittest.TestCase):
             ).fetchone()
             self.assertEqual(tradeability_row, (11.22, 9.18))
             conn.close()
+
+    def test_normalized_prev_close_matches_previous_normalized_close(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+            build_research_source_db(source_db, target_db, supplemental_db)
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            mismatch_count = conn.execute(
+                """
+                WITH normalized AS (
+                    SELECT
+                        code,
+                        trade_date,
+                        close,
+                        prev_close,
+                        lag(close) OVER (
+                            PARTITION BY code
+                            ORDER BY trade_date
+                        ) AS previous_close
+                    FROM stock_bar_normalized_daily
+                )
+                SELECT count(*)
+                FROM normalized
+                WHERE previous_close IS NOT NULL
+                  AND abs(prev_close - previous_close) > 1e-9
+                """
+            ).fetchone()[0]
+            conn.close()
+
+            self.assertEqual(mismatch_count, 0)
+
+    def test_qfq_fallback_limits_stay_on_fallback_price_basis(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+
+            conn = duckdb.connect(str(source_db))
+            conn.execute(
+                """
+                INSERT INTO raw_stk_limit VALUES
+                ('920001.BJ', '20240110', 18.39, 15.05, 'tushare.stk_limit',
+                 TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.close()
+
+            build_research_source_db(source_db, target_db, supplemental_db)
+            conn = duckdb.connect(str(target_db), read_only=True)
+            row = conn.execute(
+                """
+                SELECT n.close, n.limit_up, n.limit_down, d.adj_factor, d.price_basis
+                FROM stock_bar_normalized_daily AS n
+                INNER JOIN daily_bar_pit AS d
+                    ON d.security_id = n.code
+                   AND d.trade_date = n.trade_date
+                WHERE n.code='920001.BJ' AND n.trade_date='20240110'
+                """
+            ).fetchone()
+            conn.close()
+
+            self.assertEqual(row, (16.72, 18.39, 15.05, 1.1, "qfq_fallback"))
 
     def test_normalized_view_standardizes_missing_industry_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

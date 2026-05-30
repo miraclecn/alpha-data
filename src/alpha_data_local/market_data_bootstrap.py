@@ -1411,6 +1411,21 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
                 ON i.security_id = d.security_id
                AND d.trade_date >= i.effective_at
                AND (i.removed_at IS NULL OR d.trade_date < i.removed_at)
+        ),
+        normalized_bar AS (
+            SELECT
+                d.*,
+                t.is_suspended,
+                t.up_limit,
+                t.down_limit,
+                lag(d.close_adj) OVER (
+                    PARTITION BY d.security_id
+                    ORDER BY d.trade_date
+                ) AS previous_close_adj
+            FROM daily_bar_pit AS d
+            LEFT JOIN tradeability_state_daily AS t
+                ON t.security_id = d.security_id
+               AND t.trade_date = d.trade_date
         )
         SELECT
             d.trade_date AS trade_date,
@@ -1419,20 +1434,31 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
             d.high_adj AS high,
             d.low_adj AS low,
             d.close_adj AS close,
-            d.pre_close * d.adj_factor AS prev_close,
+            COALESCE(
+                d.previous_close_adj,
+                CASE
+                    WHEN d.price_basis = 'qfq_fallback' THEN d.pre_close
+                    ELSE d.pre_close * d.adj_factor
+                END
+            ) AS prev_close,
             d.volume_shares AS volume,
             d.turnover_value_cny AS amount,
             d.turnover_rate_pct AS turnover_rate,
             COALESCE(d.is_st, FALSE) AS is_st,
-            COALESCE(t.is_suspended, FALSE) AS is_paused,
-            t.up_limit * d.adj_factor AS limit_up,
-            t.down_limit * d.adj_factor AS limit_down,
+            COALESCE(d.is_suspended, FALSE) AS is_paused,
+            CASE
+                WHEN d.up_limit IS NULL THEN NULL
+                WHEN d.price_basis = 'qfq_fallback' THEN d.up_limit
+                ELSE d.up_limit * d.adj_factor
+            END AS limit_up,
+            CASE
+                WHEN d.down_limit IS NULL THEN NULL
+                WHEN d.price_basis = 'qfq_fallback' THEN d.down_limit
+                ELSE d.down_limit * d.adj_factor
+            END AS limit_down,
             COALESCE(i.industry_code, 'UNKNOWN') AS industry_code,
             COALESCE(i.industry_name, i.industry_code, 'UNKNOWN') AS industry_name
-        FROM daily_bar_pit AS d
-        LEFT JOIN tradeability_state_daily AS t
-            ON t.security_id = d.security_id
-           AND t.trade_date = d.trade_date
+        FROM normalized_bar AS d
         LEFT JOIN industry_match AS i
             ON i.security_id = d.security_id
            AND i.trade_date = d.trade_date

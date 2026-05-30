@@ -41,13 +41,13 @@
 - `trade_date`: `daily_bar_pit.trade_date`
 - `code`: `daily_bar_pit.security_id`
 - `open/high/low/close`: adjusted OHLC from `daily_bar_pit`
-- `prev_close`: `daily_bar_pit.pre_close * daily_bar_pit.adj_factor`
+- `prev_close`: previous normalized `close` for the same `code`; the first available bar falls back to same-basis source `pre_close`
 - `volume`: `daily_bar_pit.volume_shares`
 - `amount`: `daily_bar_pit.turnover_value_cny`
 - `turnover_rate`: `daily_bar_pit.turnover_rate_pct`
 - `is_st`: `daily_bar_pit.is_st`
 - `is_paused`: `tradeability_state_daily`
-- `limit_up/limit_down`: official tradeability limits multiplied by `daily_bar_pit.adj_factor`, so they are on the same adjusted price basis as `open/high/low/close/prev_close`
+- `limit_up/limit_down`: official tradeability limits normalized to the same price basis as `open/high/low/close/prev_close`; unadjusted rows multiply limits by `daily_bar_pit.adj_factor`, while `qfq_fallback` rows keep the fallback price basis
 - `industry_code/industry_name`: `industry_classification_pit` PIT join. When `industry_code` exists and `industry_name` is unavailable, `industry_name` falls back to `industry_code`. When no PIT industry classification matches, both fields are standardized to `UNKNOWN`.
 
 ## 6. Fields intentionally not provided by alpha-data
@@ -85,11 +85,14 @@
 |---|---|---|---|---|---|---|
 | `MISSING_INDUSTRY_CODE` | `LOW` | allowed | allowed | allowed | allowed | allowed |
 | `MISSING_LIMIT` | `MEDIUM` | allowed | allowed | allowed | blocked | restricted |
+| `INCOMPLETE_TRADING_DATE` | `HIGH` | blocked | blocked | blocked | blocked | restricted |
 | `UNRESOLVED_ADJ_FACTOR_JUMP` | `HIGH` | blocked | blocked | blocked | blocked | restricted |
 
 `MISSING_INDUSTRY_CODE` means alpha-data could not map the bar to a PIT industry classification and emitted `industry_code='UNKNOWN'` and `industry_name='UNKNOWN'`. This does not make price data unusable: downstream VPA can keep UNKNOWN single-stock analysis, and VPA-ML can keep UNKNOWN training samples. Portfolio construction should handle UNKNOWN industry exposure conservatively, but alpha-data does not implement portfolio constraints.
 
 `MISSING_LIMIT` means the row can still be used for VPA and ML feature/label construction because OHLCV and returns are not necessarily polluted. Backtests and live execution must treat it conservatively. When downstream systems derive `can_buy_next_open` or `can_sell_next_open`, missing `next_limit_up` or `next_limit_down` must make the corresponding trade capability `false`.
+
+`INCOMPLETE_TRADING_DATE` means a trading date has far fewer bars than both adjacent trading dates. Downstream daily universes should exclude the affected date until the raw source is resynced, because cross-sectional ranks, labels, and backtests would be biased by missing securities.
 
 `UNRESOLVED_ADJ_FACTOR_JUMP` defaults to quarantine because unexplained adjustment-factor jumps can pollute adjusted prices, returns, VPA labels, future-return labels, and backtests. Alpha-data publishes `affected_start` and `affected_end`; downstream VPA, ML feature, ML label, and backtest pipelines should exclude samples for that code where the sample date falls inside the affected window.
 

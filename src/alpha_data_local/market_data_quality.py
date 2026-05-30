@@ -18,6 +18,7 @@ class DataQualityIssueType(StrEnum):
     MISSING_LIMIT = "MISSING_LIMIT"
     UNRESOLVED_ADJ_FACTOR_JUMP = "UNRESOLVED_ADJ_FACTOR_JUMP"
     MISSING_INDUSTRY_CODE = "MISSING_INDUSTRY_CODE"
+    INCOMPLETE_TRADING_DATE = "INCOMPLETE_TRADING_DATE"
 
 
 class DataQualitySeverity(StrEnum):
@@ -64,6 +65,15 @@ DATA_QUALITY_USABILITY_RULES = {
         usable_for_ml_label=True,
         usable_for_backtest=True,
         execution_restricted=False,
+    ),
+    DataQualityIssueType.INCOMPLETE_TRADING_DATE.value: DataQualityUsabilityRule(
+        issue_type=DataQualityIssueType.INCOMPLETE_TRADING_DATE.value,
+        issue_severity=DataQualitySeverity.HIGH.value,
+        usable_for_vpa=False,
+        usable_for_ml_feature=False,
+        usable_for_ml_label=False,
+        usable_for_backtest=False,
+        execution_restricted=True,
     ),
 }
 
@@ -137,6 +147,9 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
     missing_industry_rule = data_quality_usability_rule(
         DataQualityIssueType.MISSING_INDUSTRY_CODE.value
     )
+    incomplete_date_rule = data_quality_usability_rule(
+        DataQualityIssueType.INCOMPLETE_TRADING_DATE.value
+    )
     missing_industry_source_sql = (
         """
         SELECT DISTINCT
@@ -150,6 +163,25 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
             conn,
             "stock_bar_normalized_daily",
             {"trade_date", "code", "industry_code"},
+        )
+        else """
+        SELECT
+            NULL::VARCHAR AS trade_date,
+            NULL::VARCHAR AS code
+        WHERE FALSE
+        """
+    )
+    normalized_bar_source_sql = (
+        """
+        SELECT
+            trade_date,
+            code
+        FROM stock_bar_normalized_daily
+        """
+        if _has_columns(
+            conn,
+            "stock_bar_normalized_daily",
+            {"trade_date", "code"},
         )
         else """
         SELECT
@@ -207,6 +239,52 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
                 i.trade_date AS affected_end,
                 'industry_code is missing and standardized to UNKNOWN; industry attribution and portfolio constraints should handle UNKNOWN explicitly' AS issue_detail
             FROM missing_industry_code_base AS i
+        ),
+        normalized_bar_source AS (
+            {normalized_bar_source_sql}
+        ),
+        trading_date_counts AS (
+            SELECT
+                trade_date,
+                count(*) AS row_count,
+                lag(count(*)) OVER (ORDER BY trade_date) AS previous_row_count,
+                lead(count(*)) OVER (ORDER BY trade_date) AS next_row_count
+            FROM normalized_bar_source
+            GROUP BY trade_date
+        ),
+        incomplete_trading_dates AS (
+            SELECT
+                trade_date,
+                row_count,
+                previous_row_count,
+                next_row_count
+            FROM trading_date_counts
+            WHERE previous_row_count IS NOT NULL
+              AND next_row_count IS NOT NULL
+              AND row_count < least(previous_row_count, next_row_count) * 0.5
+        ),
+        incomplete_trading_date AS (
+            SELECT DISTINCT
+                n.trade_date,
+                n.code,
+                '{incomplete_date_rule.issue_type}' AS issue_type,
+                '{incomplete_date_rule.issue_severity}' AS issue_severity,
+                {str(incomplete_date_rule.usable_for_vpa).upper()} AS usable_for_vpa,
+                {str(incomplete_date_rule.usable_for_ml_feature).upper()} AS usable_for_ml_feature,
+                {str(incomplete_date_rule.usable_for_ml_label).upper()} AS usable_for_ml_label,
+                {str(incomplete_date_rule.usable_for_backtest).upper()} AS usable_for_backtest,
+                {str(incomplete_date_rule.execution_restricted).upper()} AS execution_restricted,
+                n.trade_date AS affected_start,
+                n.trade_date AS affected_end,
+                'trading date has incomplete bar coverage; row_count='
+                    || CAST(d.row_count AS VARCHAR)
+                    || '; previous_row_count='
+                    || CAST(d.previous_row_count AS VARCHAR)
+                    || '; next_row_count='
+                    || CAST(d.next_row_count AS VARCHAR) AS issue_detail
+            FROM normalized_bar_source AS n
+            INNER JOIN incomplete_trading_dates AS d
+                ON d.trade_date = n.trade_date
         ),
         unresolved_jump_base AS (
             SELECT DISTINCT
@@ -275,6 +353,8 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
             SELECT * FROM missing_limit
             UNION ALL
             SELECT * FROM missing_industry_code
+            UNION ALL
+            SELECT * FROM incomplete_trading_date
             UNION ALL
             SELECT * FROM unresolved_jump
         ),
@@ -452,6 +532,10 @@ def write_market_data_quality_audit(
             failures.append(msg)
         else:
             warnings.append(msg)
+    if issue_counts["incomplete_trading_date_count"] > 0:
+        warnings.append(
+            f"incomplete_trading_date_count={issue_counts['incomplete_trading_date_count']}"
+        )
     if fail_on_high_severity and issue_counts["high_issue_count"] > 0:
         failures.append(f"high_issue_count={issue_counts['high_issue_count']}")
     if (
@@ -514,6 +598,7 @@ def _data_quality_usability_issue_counts(db_path: Path) -> dict[str, int]:
                 sum(CASE WHEN issue_type = 'MISSING_LIMIT' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_type = 'UNRESOLVED_ADJ_FACTOR_JUMP' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_type = 'MISSING_INDUSTRY_CODE' THEN 1 ELSE 0 END),
+                sum(CASE WHEN issue_type = 'INCOMPLETE_TRADING_DATE' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_severity = 'LOW' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_severity = 'MEDIUM' THEN 1 ELSE 0 END),
                 sum(CASE WHEN issue_severity = 'HIGH' THEN 1 ELSE 0 END),
@@ -529,6 +614,7 @@ def _data_quality_usability_issue_counts(db_path: Path) -> dict[str, int]:
             "missing_limit_count",
             "unresolved_adj_factor_jump_count",
             "missing_industry_code_count",
+            "incomplete_trading_date_count",
             "low_issue_count",
             "medium_issue_count",
             "high_issue_count",
@@ -548,6 +634,7 @@ def _empty_data_quality_usability_issue_counts() -> dict[str, int]:
         "missing_limit_count": 0,
         "unresolved_adj_factor_jump_count": 0,
         "missing_industry_code_count": 0,
+        "incomplete_trading_date_count": 0,
         "low_issue_count": 0,
         "medium_issue_count": 0,
         "high_issue_count": 0,
