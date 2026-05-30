@@ -312,6 +312,19 @@ def build_research_source_db(
         conn,
         table_name="raw_repurchase",
     )
+    if not imported_industry:
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE industry_classification_pit (
+                security_id VARCHAR,
+                industry_schema VARCHAR,
+                industry_code VARCHAR,
+                industry_name VARCHAR,
+                effective_at VARCHAR,
+                removed_at VARCHAR
+            )
+            """
+        )
     _build_corporate_action_ledger(conn, imported_raw_dividend=imported_raw_dividend)
     _build_corporate_action_exception_ledger(conn)
     _build_tradeability_state_daily(
@@ -319,6 +332,7 @@ def build_research_source_db(
         imported_raw_stk_limit=imported_raw_stk_limit,
         imported_raw_suspend_d=imported_raw_suspend_d,
     )
+    _build_stock_bar_normalized_daily(conn)
     if imported_raw_index_daily:
         _build_index_daily_bar_pit(conn)
 
@@ -533,6 +547,11 @@ def _materialize_optional_pit_table(
         )
 
     if table_name == "industry_classification_pit":
+        industry_name_select = (
+            "CAST(industry_name AS VARCHAR) AS industry_name"
+            if "industry_name" in columns
+            else "NULL::VARCHAR AS industry_name"
+        )
         conn.execute(
             f"""
             CREATE OR REPLACE TABLE industry_classification_pit AS
@@ -540,6 +559,7 @@ def _materialize_optional_pit_table(
                 CAST(security_id AS VARCHAR) AS security_id,
                 CAST(industry_schema AS VARCHAR) AS industry_schema,
                 CAST(industry_code AS VARCHAR) AS industry_code,
+                {industry_name_select},
                 CAST(effective_at AS VARCHAR) AS effective_at,
                 NULLIF(CAST(removed_at AS VARCHAR), '') AS removed_at
             FROM {source_alias}.industry_classification_pit
@@ -1208,6 +1228,39 @@ def _build_tradeability_state_daily(
         LEFT JOIN limit_key AS l
             ON l.ts_code = d.security_id
            AND l.trade_date = d.trade_date
+        """
+    )
+
+
+def _build_stock_bar_normalized_daily(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE OR REPLACE VIEW stock_bar_normalized_daily AS
+        SELECT
+            d.trade_date AS trade_date,
+            d.security_id AS code,
+            d.open_adj AS open,
+            d.high_adj AS high,
+            d.low_adj AS low,
+            d.close_adj AS close,
+            d.pre_close * d.adj_factor AS prev_close,
+            d.volume_shares AS volume,
+            d.turnover_value_cny AS amount,
+            d.turnover_rate_pct AS turnover_rate,
+            COALESCE(d.is_st, FALSE) AS is_st,
+            COALESCE(t.is_suspended, FALSE) AS is_paused,
+            t.up_limit AS limit_up,
+            t.down_limit AS limit_down,
+            i.industry_code AS industry_code,
+            i.industry_name AS industry_name
+        FROM daily_bar_pit AS d
+        LEFT JOIN tradeability_state_daily AS t
+            ON t.security_id = d.security_id
+           AND t.trade_date = d.trade_date
+        LEFT JOIN industry_classification_pit AS i
+            ON i.security_id = d.security_id
+           AND d.trade_date >= i.effective_at
+           AND (i.removed_at IS NULL OR d.trade_date < i.removed_at)
         """
     )
 

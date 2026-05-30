@@ -121,17 +121,53 @@ def write_market_data_quality_audit(
     *,
     source_db: Path | str,
     output_path: Path | str,
+    min_official_ratio: float | None = None,
+    fail_on_missing_limit: bool = False,
 ) -> dict[str, Any]:
     source_path = Path(source_db).expanduser().resolve()
     target_path = Path(output_path).expanduser()
     target_path.parent.mkdir(parents=True, exist_ok=True)
     summary = summarize_market_data_quality(source_path)
+    tradeability_missing_limit_rows = _tradeability_missing_limit_rows(source_path)
+    tradeability_missing_suspend_rows = _tradeability_missing_suspend_rows(source_path)
+    tradeability_total_rows = summary.tradeability_rows
+    official_ratio = (
+        summary.tradeability_official_rows / tradeability_total_rows
+        if tradeability_total_rows > 0
+        else 0.0
+    )
+    fallback_ratio = (
+        summary.tradeability_ohlc_fallback_rows / tradeability_total_rows
+        if tradeability_total_rows > 0
+        else 0.0
+    )
+    failures: list[str] = []
+    warnings: list[str] = []
+    if min_official_ratio is not None and official_ratio < min_official_ratio:
+        failures.append(
+            f"official_ratio {official_ratio:.6f} below min_official_ratio {min_official_ratio:.6f}"
+        )
+    if tradeability_missing_limit_rows > 0:
+        msg = f"tradeability_missing_limit_rows={tradeability_missing_limit_rows}"
+        if fail_on_missing_limit:
+            failures.append(msg)
+        else:
+            warnings.append(msg)
     payload = {
         "artifact_type": "market_data_quality_audit",
         "schema_version": 1,
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "source_db": str(source_path),
-        "summary": asdict(summary),
+        "summary": {
+            **asdict(summary),
+            "tradeability_total_rows": tradeability_total_rows,
+            "tradeability_missing_limit_rows": tradeability_missing_limit_rows,
+            "tradeability_missing_suspend_rows": tradeability_missing_suspend_rows,
+            "official_ratio": official_ratio,
+            "fallback_ratio": fallback_ratio,
+        },
+        "warnings": warnings,
+        "failures": failures,
     }
     target_path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
@@ -140,8 +176,45 @@ def write_market_data_quality_audit(
     return {
         "output_path": str(target_path),
         "source_db": str(source_path),
-        "summary": asdict(summary),
+        "summary": payload["summary"],
+        "warnings": warnings,
+        "failures": failures,
+        "ok": len(failures) == 0,
     }
+
+
+def _tradeability_missing_limit_rows(db_path: Path) -> int:
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        return _scalar(
+            conn,
+            """
+            SELECT count(*)
+            FROM tradeability_state_daily
+            WHERE up_limit IS NULL OR down_limit IS NULL
+            """,
+        )
+    except Exception:
+        return 0
+    finally:
+        conn.close()
+
+
+def _tradeability_missing_suspend_rows(db_path: Path) -> int:
+    conn = duckdb.connect(str(db_path), read_only=True)
+    try:
+        return _scalar(
+            conn,
+            """
+            SELECT count(*)
+            FROM tradeability_state_daily
+            WHERE is_suspended IS NULL
+            """,
+        )
+    except Exception:
+        return 0
+    finally:
+        conn.close()
 
 
 def _qfq_fallback_rows(conn: duckdb.DuckDBPyConnection) -> int:

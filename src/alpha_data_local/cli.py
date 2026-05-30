@@ -131,12 +131,49 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "audit-market-data-quality":
         from .market_data_quality import write_market_data_quality_audit
 
-        _dump_json(
-            write_market_data_quality_audit(
-                source_db=Path(args.source_db),
-                output_path=Path(args.output),
-            )
+        report = write_market_data_quality_audit(
+            source_db=Path(args.source_db),
+            output_path=Path(args.output),
+            min_official_ratio=args.min_official_ratio,
+            fail_on_missing_limit=args.fail_on_missing_limit,
         )
+        _dump_json(report)
+        if not report["ok"]:
+            sys.exit(1)
+        return
+
+    if args.command == "check-research-source-contract":
+        from .research_source_contract import check_research_source_contract, result_to_dict
+
+        result = check_research_source_contract(Path(args.db))
+        _dump_json(result_to_dict(result))
+        if not result.ok:
+            sys.exit(1)
+        return
+
+    if args.command == "export-normalized-bars":
+        import duckdb
+
+        source_db = Path(args.db).expanduser().resolve()
+        output_dir = Path(args.output_dir).expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        format_name = args.format.lower()
+        file_name = f"stock_bar_normalized_daily.{ 'parquet' if format_name == 'parquet' else 'csv'}"
+        output_path = output_dir / file_name
+        escaped_output_path = str(output_path).replace("'", "''")
+        conn = duckdb.connect(str(source_db), read_only=True)
+        try:
+            if format_name == "parquet":
+                conn.execute(
+                    f"COPY stock_bar_normalized_daily TO '{escaped_output_path}' (FORMAT PARQUET)"
+                )
+            else:
+                conn.execute(
+                    f"COPY stock_bar_normalized_daily TO '{escaped_output_path}' (HEADER, DELIMITER ',')"
+                )
+        finally:
+            conn.close()
+        _dump_json({"db": str(source_db), "output_path": str(output_path), "format": format_name})
         return
 
     if args.command == "inspect-db":
@@ -209,11 +246,32 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         "audit-market-data-quality",
         help="Write a JSON quality audit for a research-source DuckDB.",
     )
-    quality_cmd.add_argument("--source-db", default="output/research_source.duckdb")
+    quality_cmd.add_argument("--source-db", "--db", dest="source_db", default="output/research_source.duckdb")
     quality_cmd.add_argument(
         "--output",
+        "--output-json",
+        dest="output",
         default=f"output/audits/market_data_quality_{date.today().strftime('%Y%m%d')}.json",
     )
+    quality_cmd.add_argument("--min-official-ratio", type=float, default=None)
+    quality_cmd.add_argument("--fail-on-missing-limit", action="store_true")
+
+    contract_cmd = subparsers.add_parser(
+        "check-research-source-contract",
+        help="Check whether research_source.duckdb satisfies VPA/ML source contract.",
+    )
+    contract_cmd.add_argument("--db", default="output/research_source.duckdb")
+
+    export_normalized_cmd = subparsers.add_parser(
+        "export-normalized-bars",
+        help="Export stock_bar_normalized_daily as Parquet or CSV.",
+    )
+    export_normalized_cmd.add_argument("--db", default="output/research_source.duckdb")
+    export_normalized_cmd.add_argument(
+        "--output-dir",
+        default="output/exports/stock_bar_normalized_daily",
+    )
+    export_normalized_cmd.add_argument("--format", choices=["parquet", "csv"], default="parquet")
 
     inspect_cmd = subparsers.add_parser("inspect-db", help="Print a DuckDB table summary as JSON.")
     inspect_cmd.add_argument("--db", default="output/research_source.duckdb")

@@ -41,6 +41,43 @@ alpha-data-local export-dashboard --db output/research_source.duckdb --out outpu
 alpha-data-local serve --db output/research_source.duckdb --port 8765
 ```
 
+## VPA/ML Compatible Flow
+
+Raw-only flow builds daily PIT bars, but VPA/ML compatibility requires staged reference data
+so `stock_bar_normalized_daily` can include stable industry and tradeability fields.
+
+```bash
+alpha-data-local sync --raw-db output/raw.duckdb
+
+alpha-data-local build-reference-staging-db \
+  --target-db output/pit_reference_staging.duckdb
+
+alpha-data-local build-research-source-db \
+  --source-db output/raw.duckdb \
+  --target-db output/research_source.duckdb \
+  --supplemental-db output/pit_reference_staging.duckdb
+
+alpha-data-local check-research-source-contract \
+  --db output/research_source.duckdb
+```
+
+Optional quality/exports:
+
+```bash
+alpha-data-local audit-market-data-quality \
+  --db output/research_source.duckdb \
+  --output-json output/market_data_quality.json \
+  --min-official-ratio 0.80 \
+  --fail-on-missing-limit
+
+alpha-data-local export-normalized-bars \
+  --db output/research_source.duckdb \
+  --output-dir output/exports/stock_bar_normalized_daily \
+  --format parquet
+```
+
+See [VPA/ML Consumer Contract](/home/nan/alpha-data-local/docs/vpa_ml_consumer_contract.md).
+
 The server exposes:
 
 - `/` for the local dashboard
