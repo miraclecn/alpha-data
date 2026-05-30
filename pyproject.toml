@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "alpha-data-local"
+version = "0.1.0"
+description = "Standalone local A-share data ingestion, DuckDB audit, and dashboard service"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "duckdb",
+    "pandas",
+    "numpy",
+]
+
+[project.optional-dependencies]
+providers = [
+    "akshare",
+    "baostock",
+    "tushare",
+]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+alpha-data-local = "alpha_data_local.cli:main"
+
+[tool.setuptools]
+package-dir = {"" = "src"}
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"alpha_data_local.data_ingest.templates" = ["*.template"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = [
+    "smoke: end-to-end smoke tests for the data ingestion pipeline",
+]

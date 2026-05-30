@@ -1,0 +1,16 @@
+services:
+  alpha-data-local:
+    build: .
+    ports:
+      - "8765:8765"
+    volumes:
+      - ./output:/data
+    command:
+      - alpha-data-local
+      - serve
+      - --db
+      - /data/research_source.duckdb
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8765"
