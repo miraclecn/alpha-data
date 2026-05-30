@@ -83,6 +83,11 @@ quality audit path to exclude quarantined adjustment-factor windows and restrict
 execution when limit prices are missing.
 The normalized `limit_up` and `limit_down` fields are adjusted to the same price
 basis as normalized OHLC; raw execution limits remain in `tradeability_state_daily`.
+Industry names fall back to `industry_code` when names are unavailable. Missing
+PIT industry matches are standardized to `industry_code='UNKNOWN'` and
+`industry_name='UNKNOWN'`; this does not quarantine price data, but downstream
+portfolio construction should constrain UNKNOWN industry exposure. Alpha-data
+only publishes the standardized fields and quality flags.
 
 The server exposes:
 
