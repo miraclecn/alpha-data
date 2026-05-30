@@ -67,6 +67,164 @@ def data_quality_usability_rule(issue_type: str) -> DataQualityUsabilityRule:
         ) from exc
 
 
+def materialize_data_quality_usability_flags(db_path: Path | str) -> dict[str, Any]:
+    target_path = Path(db_path).expanduser().resolve()
+    conn = duckdb.connect(str(target_path))
+    try:
+        _create_data_quality_usability_flags(conn)
+        counts = dict(
+            conn.execute(
+                """
+                SELECT issue_type, count(*) AS row_count
+                FROM data_quality_usability_flags
+                GROUP BY 1
+                """
+            ).fetchall()
+        )
+        return {
+            "db": str(target_path),
+            "data_quality_usability_flags_rows": sum(int(v) for v in counts.values()),
+            "issue_counts": {str(k): int(v) for k, v in counts.items()},
+        }
+    finally:
+        conn.close()
+
+
+def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> None:
+    missing_limit_rule = data_quality_usability_rule(
+        DataQualityIssueType.MISSING_LIMIT.value
+    )
+    jump_rule = data_quality_usability_rule(
+        DataQualityIssueType.UNRESOLVED_ADJ_FACTOR_JUMP.value
+    )
+    conn.execute(
+        f"""
+        CREATE OR REPLACE TABLE data_quality_usability_flags AS
+        WITH trading_sequence AS (
+            SELECT
+                security_id AS code,
+                trade_date,
+                row_number() OVER (
+                    PARTITION BY security_id
+                    ORDER BY trade_date
+                ) AS trade_index
+            FROM daily_bar_pit
+            GROUP BY security_id, trade_date
+        ),
+        missing_limit AS (
+            SELECT DISTINCT
+                t.trade_date,
+                t.security_id AS code,
+                '{missing_limit_rule.issue_type}' AS issue_type,
+                '{missing_limit_rule.issue_severity}' AS issue_severity,
+                {str(missing_limit_rule.usable_for_vpa).upper()} AS usable_for_vpa,
+                {str(missing_limit_rule.usable_for_ml_feature).upper()} AS usable_for_ml_feature,
+                {str(missing_limit_rule.usable_for_ml_label).upper()} AS usable_for_ml_label,
+                {str(missing_limit_rule.usable_for_backtest).upper()} AS usable_for_backtest,
+                {str(missing_limit_rule.execution_restricted).upper()} AS execution_restricted,
+                t.trade_date AS affected_start,
+                t.trade_date AS affected_end,
+                'up_limit or down_limit is missing; execution checks must be conservative' AS issue_detail
+            FROM tradeability_state_daily AS t
+            WHERE t.up_limit IS NULL OR t.down_limit IS NULL
+        ),
+        unresolved_jump_base AS (
+            SELECT DISTINCT
+                e.security_id AS code,
+                e.trade_date,
+                e.previous_trade_date,
+                e.factor_ratio,
+                e.triage_class
+            FROM corporate_action_exception_ledger AS e
+        ),
+        unresolved_jump_indexed AS (
+            SELECT
+                u.*,
+                s.trade_index
+            FROM unresolved_jump_base AS u
+            INNER JOIN trading_sequence AS s
+                ON s.code = u.code
+               AND s.trade_date = u.trade_date
+        ),
+        unresolved_jump AS (
+            SELECT
+                u.trade_date,
+                u.code,
+                '{jump_rule.issue_type}' AS issue_type,
+                '{jump_rule.issue_severity}' AS issue_severity,
+                {str(jump_rule.usable_for_vpa).upper()} AS usable_for_vpa,
+                {str(jump_rule.usable_for_ml_feature).upper()} AS usable_for_ml_feature,
+                {str(jump_rule.usable_for_ml_label).upper()} AS usable_for_ml_label,
+                {str(jump_rule.usable_for_backtest).upper()} AS usable_for_backtest,
+                {str(jump_rule.execution_restricted).upper()} AS execution_restricted,
+                COALESCE(
+                    (
+                        SELECT s.trade_date
+                        FROM trading_sequence AS s
+                        WHERE s.code = u.code
+                          AND s.trade_index = u.trade_index - 60
+                    ),
+                    (
+                        SELECT min(s.trade_date)
+                        FROM trading_sequence AS s
+                        WHERE s.code = u.code
+                    )
+                ) AS affected_start,
+                COALESCE(
+                    (
+                        SELECT s.trade_date
+                        FROM trading_sequence AS s
+                        WHERE s.code = u.code
+                          AND s.trade_index = u.trade_index + 10
+                    ),
+                    (
+                        SELECT max(s.trade_date)
+                        FROM trading_sequence AS s
+                        WHERE s.code = u.code
+                    )
+                ) AS affected_end,
+                'unresolved adjustment-factor jump; triage='
+                    || COALESCE(u.triage_class, 'unknown')
+                    || '; previous_trade_date='
+                    || COALESCE(u.previous_trade_date, '')
+                    || '; factor_ratio='
+                    || COALESCE(CAST(u.factor_ratio AS VARCHAR), '') AS issue_detail
+            FROM unresolved_jump_indexed AS u
+        ),
+        unioned AS (
+            SELECT * FROM missing_limit
+            UNION ALL
+            SELECT * FROM unresolved_jump
+        ),
+        deduped AS (
+            SELECT
+                *,
+                row_number() OVER (
+                    PARTITION BY trade_date, code, issue_type
+                    ORDER BY issue_detail
+                ) AS rn
+            FROM unioned
+        )
+        SELECT
+            trade_date,
+            code,
+            issue_type,
+            issue_severity,
+            usable_for_vpa,
+            usable_for_ml_feature,
+            usable_for_ml_label,
+            usable_for_backtest,
+            execution_restricted,
+            affected_start,
+            affected_end,
+            issue_detail,
+            current_timestamp AS created_at
+        FROM deduped
+        WHERE rn = 1
+        """
+    )
+
+
 @dataclass(frozen=True)
 class MarketDataQualitySummary:
     daily_bar_rows: int

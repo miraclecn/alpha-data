@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import date, timedelta
 from pathlib import Path
 
 import duckdb
@@ -149,5 +150,122 @@ def create_minimal_ml_research_source_fixture(target_db: Path) -> None:
                AND (i.removed_at IS NULL OR d.trade_date < i.removed_at)
             """
         )
+    finally:
+        conn.close()
+
+
+def create_data_quality_usability_fixture(target_db: Path) -> dict[str, str]:
+    conn = duckdb.connect(str(target_db))
+    try:
+        conn.execute(
+            """
+            CREATE TABLE daily_bar_pit (
+                security_id VARCHAR,
+                trade_date VARCHAR,
+                price_basis VARCHAR,
+                open DOUBLE,
+                high DOUBLE,
+                low DOUBLE,
+                close DOUBLE,
+                pre_close DOUBLE,
+                adj_factor DOUBLE
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE tradeability_state_daily (
+                security_id VARCHAR,
+                trade_date VARCHAR,
+                is_suspended BOOLEAN,
+                up_limit DOUBLE,
+                down_limit DOUBLE,
+                source_priority VARCHAR
+            )
+            """
+        )
+        conn.execute(
+            """
+            CREATE TABLE corporate_action_exception_ledger (
+                exception_id VARCHAR,
+                security_id VARCHAR,
+                previous_trade_date VARCHAR,
+                trade_date VARCHAR,
+                previous_adj_factor DOUBLE,
+                current_adj_factor DOUBLE,
+                factor_ratio DOUBLE,
+                abs_factor_change DOUBLE,
+                previous_close DOUBLE,
+                pre_close DOUBLE,
+                pre_close_factor_ratio DOUBLE,
+                factor_pre_close_basis_diff DOUBLE,
+                magnitude_bucket VARCHAR,
+                severity VARCHAR,
+                has_suspend_window BOOLEAN,
+                triage_class VARCHAR,
+                recommended_action VARCHAR,
+                source_table VARCHAR
+            )
+            """
+        )
+
+        trading_days: list[str] = []
+        current = date(2024, 1, 2)
+        while len(trading_days) < 85:
+            if current.weekday() < 5:
+                trading_days.append(current.strftime("%Y%m%d"))
+            current += timedelta(days=1)
+
+        code = "000001.SZ"
+        for idx, trade_date in enumerate(trading_days):
+            price = 10.0 + idx * 0.1
+            conn.execute(
+                """
+                INSERT INTO daily_bar_pit VALUES (?, ?, 'unadjusted', ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    code,
+                    trade_date,
+                    price,
+                    price * 1.01,
+                    price * 0.99,
+                    price * 1.005,
+                    price / 1.01,
+                    1.0,
+                ],
+            )
+            up_limit = None if idx == 20 else price * 1.1
+            down_limit = None if idx == 20 else price * 0.9
+            conn.execute(
+                """
+                INSERT INTO tradeability_state_daily VALUES (?, ?, FALSE, ?, ?, ?)
+                """,
+                [code, trade_date, up_limit, down_limit, "official"],
+            )
+
+        jump_idx = 70
+        conn.execute(
+            """
+            INSERT INTO corporate_action_exception_ledger VALUES (
+                ?, ?, ?, ?, 1.0, 1.2, 1.2, 0.2, 16.8, 14.0, 1.2, 0.25,
+                '>10pct', 'critical', FALSE, 'provider_factor_jump_without_event_evidence',
+                'quarantine_security_window_from_promotion', 'test.fixture'
+            )
+            """,
+            [
+                f"{code}:{trading_days[jump_idx]}:adj_factor_exception",
+                code,
+                trading_days[jump_idx - 1],
+                trading_days[jump_idx],
+            ],
+        )
+        return {
+            "code": code,
+            "ok_trade_date": trading_days[5],
+            "missing_limit_trade_date": trading_days[20],
+            "jump_trade_date": trading_days[jump_idx],
+            "jump_affected_start": trading_days[jump_idx - 60],
+            "jump_affected_end": trading_days[jump_idx + 10],
+        }
     finally:
         conn.close()
