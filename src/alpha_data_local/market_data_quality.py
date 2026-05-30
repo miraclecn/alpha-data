@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
+from enum import StrEnum
 import json
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,59 @@ import duckdb
 
 UNRESOLVED_ADJ_FACTOR_EXAMPLE_LIMIT = 500
 QUALITY_TABLES = ("daily_bar_pit", "corporate_action_ledger", "tradeability_state_daily")
+
+
+class DataQualityIssueType(StrEnum):
+    MISSING_LIMIT = "MISSING_LIMIT"
+    UNRESOLVED_ADJ_FACTOR_JUMP = "UNRESOLVED_ADJ_FACTOR_JUMP"
+
+
+class DataQualitySeverity(StrEnum):
+    MEDIUM = "MEDIUM"
+    HIGH = "HIGH"
+
+
+@dataclass(frozen=True)
+class DataQualityUsabilityRule:
+    issue_type: str
+    issue_severity: str
+    usable_for_vpa: bool
+    usable_for_ml_feature: bool
+    usable_for_ml_label: bool
+    usable_for_backtest: bool
+    execution_restricted: bool
+
+
+DATA_QUALITY_USABILITY_RULES = {
+    DataQualityIssueType.MISSING_LIMIT.value: DataQualityUsabilityRule(
+        issue_type=DataQualityIssueType.MISSING_LIMIT.value,
+        issue_severity=DataQualitySeverity.MEDIUM.value,
+        usable_for_vpa=True,
+        usable_for_ml_feature=True,
+        usable_for_ml_label=True,
+        usable_for_backtest=False,
+        execution_restricted=True,
+    ),
+    DataQualityIssueType.UNRESOLVED_ADJ_FACTOR_JUMP.value: DataQualityUsabilityRule(
+        issue_type=DataQualityIssueType.UNRESOLVED_ADJ_FACTOR_JUMP.value,
+        issue_severity=DataQualitySeverity.HIGH.value,
+        usable_for_vpa=False,
+        usable_for_ml_feature=False,
+        usable_for_ml_label=False,
+        usable_for_backtest=False,
+        execution_restricted=True,
+    ),
+}
+
+
+def data_quality_usability_rule(issue_type: str) -> DataQualityUsabilityRule:
+    try:
+        return DATA_QUALITY_USABILITY_RULES[issue_type]
+    except KeyError as exc:
+        valid = ", ".join(sorted(DATA_QUALITY_USABILITY_RULES))
+        raise ValueError(
+            f"Unsupported data quality issue type: {issue_type}. Expected one of: {valid}"
+        ) from exc
 
 
 @dataclass(frozen=True)
