@@ -27,6 +27,12 @@ from alpha_data_local.data_ingest.adapters.tushare_adapter import TushareAdapter
 class FakeTushareClient:
     """Minimal fake that returns canned DataFrames for each API call."""
 
+    def _empty_for_non_fixture_trade_date(self, kwargs: dict[str, Any]) -> pd.DataFrame | None:
+        trade_date = kwargs.get("trade_date")
+        if trade_date is not None and trade_date != "20240102":
+            return pd.DataFrame()
+        return None
+
     def stock_basic(self, **kwargs: Any) -> pd.DataFrame:
         return pd.DataFrame([{
             "ts_code": "000001.SZ",
@@ -58,6 +64,9 @@ class FakeTushareClient:
         }])
 
     def daily(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
         return pd.DataFrame([{
             "ts_code": "000001.SZ",
             "trade_date": "20240102",
@@ -73,6 +82,9 @@ class FakeTushareClient:
         }])
 
     def daily_basic(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
         return pd.DataFrame([{
             "ts_code": "000001.SZ",
             "trade_date": "20240102",
@@ -95,6 +107,9 @@ class FakeTushareClient:
         }])
 
     def adj_factor(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
         return pd.DataFrame([{
             "ts_code": "000001.SZ",
             "trade_date": "20240102",
@@ -110,6 +125,9 @@ class FakeTushareClient:
         }])
 
     def stk_limit(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
         return pd.DataFrame([{
             "trade_date": "20240102",
             "ts_code": "000001.SZ",
@@ -334,3 +352,27 @@ def test_stk_limit_fetch(adapter: TushareAdapter) -> None:
     row = rows[0]
     assert row["source_table"] == "tushare.stk_limit"
     assert row["up_limit"] == 11.0
+
+
+class _RecordingDailyClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def daily_basic(self, **kwargs: Any) -> pd.DataFrame:
+        self.calls.append(dict(kwargs))
+        return super().daily_basic(**kwargs)
+
+
+def test_cross_section_fetch_uses_single_trade_date_calls_for_ranges() -> None:
+    client = _RecordingDailyClient()
+    adapter = TushareAdapter(_client=client)
+
+    rows = list(adapter.fetch("daily_basic", since="20240101", until="20240103", full=False))
+
+    assert len(rows) == 1
+    assert [call.get("trade_date") for call in client.calls] == [
+        "20240101",
+        "20240102",
+        "20240103",
+    ]
+    assert all("start_date" not in call for call in client.calls)

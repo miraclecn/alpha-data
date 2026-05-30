@@ -7,7 +7,7 @@ Wraps the Tushare pro_api to yield rows conforming to RAW_TABLE_DDL schemas.
 from __future__ import annotations
 
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Iterator
 
 from alpha_data_local.data_ingest.adapters.base import (
@@ -130,6 +130,36 @@ def _call_api(func: Any, *args: Any, **kwargs: Any) -> Any:
         raise
 
 
+def _iter_calendar_dates(since: str | None, until: str | None) -> Iterator[str]:
+    if since is None:
+        return
+    end = until or datetime.now(UTC).strftime("%Y%m%d")
+    current = datetime.strptime(since, "%Y%m%d").date()
+    final = datetime.strptime(end, "%Y%m%d").date()
+    while current <= final:
+        yield current.strftime("%Y%m%d")
+        current += timedelta(days=1)
+
+
+def _fetch_by_trade_date_or_range(
+    func: Any,
+    *,
+    since: str | None,
+    until: str | None,
+    source_table: str,
+    dataset_id: str,
+    **range_kwargs: Any,
+) -> Iterator[dict[str, Any]]:
+    if since is not None:
+        for trade_date in _iter_calendar_dates(since, until):
+            df = _call_api(func, trade_date=trade_date)
+            yield from _df_to_rows(df, dataset_id, source_table)
+        return
+
+    df = _call_api(func, **range_kwargs)
+    yield from _df_to_rows(df, dataset_id, source_table)
+
+
 class TushareAdapter:
     """DataSourceAdapter wrapping the Tushare pro_api for price and reference data."""
 
@@ -192,29 +222,38 @@ class TushareAdapter:
         yield from _df_to_rows(df, "namechange", "tushare.namechange")
 
     def _fetch_daily(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
+        yield from _fetch_by_trade_date_or_range(
             self._pro.daily,
+            since=since,
+            until=until,
+            source_table="tushare.daily",
+            dataset_id="daily",
             start_date=since,
             end_date=until,
         )
-        yield from _df_to_rows(df, "daily", "tushare.daily")
 
     def _fetch_daily_basic(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
+        yield from _fetch_by_trade_date_or_range(
             self._pro.daily_basic,
+            since=since,
+            until=until,
+            source_table="tushare.daily_basic",
+            dataset_id="daily_basic",
             ts_code="",
             start_date=since,
             end_date=until,
         )
-        yield from _df_to_rows(df, "daily_basic", "tushare.daily_basic")
 
     def _fetch_adj_factor(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
+        yield from _fetch_by_trade_date_or_range(
             self._pro.adj_factor,
+            since=since,
+            until=until,
+            source_table="tushare.adj_factor",
+            dataset_id="adj_factor",
             start_date=since,
             end_date=until,
         )
-        yield from _df_to_rows(df, "adj_factor", "tushare.adj_factor")
 
     def _fetch_daily_qfq(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
         # Fetch all stocks in batches via pro_bar per stock.
@@ -280,12 +319,15 @@ class TushareAdapter:
         yield from _df_to_rows(df, "suspend_d", "tushare.suspend_d")
 
     def _fetch_stk_limit(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
+        yield from _fetch_by_trade_date_or_range(
             self._pro.stk_limit,
+            since=since,
+            until=until,
+            source_table="tushare.stk_limit",
+            dataset_id="stk_limit",
             start_date=since,
             end_date=until,
         )
-        yield from _df_to_rows(df, "stk_limit", "tushare.stk_limit")
 
     def _fetch_index_daily(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
         ingested_at = datetime.now(UTC)
