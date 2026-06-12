@@ -111,6 +111,30 @@ def materialize_data_quality_usability_flags(db_path: Path | str) -> dict[str, A
         conn.close()
 
 
+def materialize_benchmark_exclusion_flags(db_path: Path | str) -> dict[str, Any]:
+    target_path = Path(db_path).expanduser().resolve()
+    conn = duckdb.connect(str(target_path))
+    try:
+        _create_data_quality_usability_flags(conn)
+        _create_benchmark_exclusion_flags(conn)
+        counts = dict(
+            conn.execute(
+                """
+                SELECT issue_type, count(*) AS row_count
+                FROM benchmark_exclusion_flags
+                GROUP BY 1
+                """
+            ).fetchall()
+        )
+        return {
+            "db": str(target_path),
+            "benchmark_exclusion_flags_rows": sum(int(v) for v in counts.values()),
+            "issue_counts": {str(k): int(v) for k, v in counts.items()},
+        }
+    finally:
+        conn.close()
+
+
 def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> None:
     if not _table_exists(conn, "corporate_action_exception_ledger"):
         conn.execute(
@@ -383,6 +407,28 @@ def _create_data_quality_usability_flags(conn: duckdb.DuckDBPyConnection) -> Non
             current_timestamp AS created_at
         FROM deduped
         WHERE rn = 1
+        """
+    )
+
+
+def _create_benchmark_exclusion_flags(conn: duckdb.DuckDBPyConnection) -> None:
+    conn.execute(
+        """
+        CREATE OR REPLACE TABLE benchmark_exclusion_flags AS
+        SELECT DISTINCT
+            b.trade_date,
+            b.code,
+            q.issue_type,
+            q.issue_severity,
+            q.affected_start,
+            q.affected_end,
+            q.issue_detail,
+            current_timestamp AS created_at
+        FROM stock_bar_normalized_daily AS b
+        INNER JOIN data_quality_usability_flags AS q
+            ON q.code = b.code
+           AND b.trade_date BETWEEN q.affected_start AND q.affected_end
+        WHERE NOT q.usable_for_ml_label
         """
     )
 

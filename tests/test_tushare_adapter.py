@@ -224,6 +224,53 @@ def test_adj_factor_yields_adj_factor_column(adapter: TushareAdapter) -> None:
     assert row["trade_date"] == "20240102"
 
 
+def test_daily_qfq_computes_adjusted_prices_from_batched_daily_and_adj_factor() -> None:
+    class QfqClient(FakeTushareClient):
+        def pro_bar(self, **kwargs: Any) -> pd.DataFrame:
+            raise AssertionError("daily_qfq must not call per-stock pro_bar")
+
+        def daily(self, **kwargs: Any) -> pd.DataFrame:
+            trade_date = kwargs["trade_date"]
+            return pd.DataFrame([{
+                "ts_code": "000001.SZ",
+                "trade_date": trade_date,
+                "open": 10.0,
+                "high": 12.0,
+                "low": 8.0,
+                "close": 11.0,
+                "pre_close": 9.0,
+                "change": 2.0,
+                "pct_chg": 22.22,
+                "vol": 100.0,
+                "amount": 200.0,
+            }])
+
+        def adj_factor(self, **kwargs: Any) -> pd.DataFrame:
+            trade_date = kwargs["trade_date"]
+            factor = 1.0 if trade_date == "20240101" else 2.0
+            return pd.DataFrame([{
+                "ts_code": "000001.SZ",
+                "trade_date": trade_date,
+                "adj_factor": factor,
+            }])
+
+    adapter = TushareAdapter(_client=QfqClient())
+    rows = list(adapter.fetch("daily_qfq", since="20240101", until="20240102", full=False))
+
+    assert len(rows) == 2
+    first, second = rows
+    assert first["source_table"] == "tushare.daily_adj_factor_qfq"
+    assert first["trade_date"] == "20240101"
+    assert first["open"] == 5.0
+    assert first["high"] == 6.0
+    assert first["low"] == 4.0
+    assert first["close"] == 5.5
+    assert first["pre_close"] == 4.5
+    assert first["change"] == 1.0
+    assert second["trade_date"] == "20240102"
+    assert second["open"] == 10.0
+
+
 # ---------------------------------------------------------------------------
 # Test 4 — supports() returns True for known datasets, False for unknown
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from numbers import Real
 from typing import Any, Iterator
 
 from alpha_data_local.data_ingest.adapters.base import (
@@ -141,6 +142,14 @@ def _iter_calendar_dates(since: str | None, until: str | None) -> Iterator[str]:
         current += timedelta(days=1)
 
 
+def _adjust_price(value: Any, factor: float | None) -> float | None:
+    if value is None or factor is None:
+        return None
+    if not isinstance(value, Real):
+        return value
+    return float(value) * factor
+
+
 def _fetch_by_trade_date_or_range(
     func: Any,
     *,
@@ -256,59 +265,64 @@ class TushareAdapter:
         )
 
     def _fetch_daily_qfq(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        # Fetch all stocks in batches via pro_bar per stock.
-        # First get the stock list.
-        try:
-            df_stocks = _call_api(
-                self._pro.stock_basic,
-                fields="ts_code",
-            )
-        except AdapterPermissionError:
-            raise
-        except Exception as exc:
-            raise RuntimeError(f"daily_qfq: failed to fetch stock list: {exc}") from exc
-
-        if df_stocks is None or df_stocks.empty:
-            return
-
-        codes = df_stocks["ts_code"].tolist()
         ingested_at = datetime.now(UTC)
-        source_table = "tushare.pro_bar_qfq"
+        source_table = "tushare.daily_adj_factor_qfq"
         primary_keys = DATASET_PRIMARY_KEYS["daily_qfq"]
         expected_fields = _SCHEMA_FIELDS["daily_qfq"]
 
-        for ts_code in codes:
-            try:
-                df = _call_api(
-                    self._pro.pro_bar,
-                    ts_code=ts_code,
-                    adj="qfq",
-                    start_date=since,
-                    end_date=until,
-                )
-            except AdapterPermissionError:
-                raise
-            except Exception as exc:
-                logger.warning("daily_qfq: skipping %s due to error: %s", ts_code, exc)
-                continue
+        daily_records: list[dict[str, Any]] = []
+        adj_by_key: dict[tuple[str, str], float] = {}
+        latest_adj_by_code: dict[str, tuple[str, float]] = {}
 
-            if df is None or df.empty:
-                continue
+        for trade_date in _iter_calendar_dates(since, until):
+            daily_df = _call_api(self._pro.daily, trade_date=trade_date)
+            adj_df = _call_api(self._pro.adj_factor, trade_date=trade_date)
 
-            df_cols = set(df.columns)
+            if adj_df is not None and not adj_df.empty:
+                for record in adj_df.to_dict("records"):
+                    ts_code = record.get("ts_code")
+                    adj_factor = record.get("adj_factor")
+                    factor_date = record.get("trade_date")
+                    if not ts_code or not factor_date or not isinstance(adj_factor, Real):
+                        continue
+                    factor_value = float(adj_factor)
+                    adj_by_key[(ts_code, factor_date)] = factor_value
+                    current_latest = latest_adj_by_code.get(ts_code)
+                    if current_latest is None or factor_date > current_latest[0]:
+                        latest_adj_by_code[ts_code] = (factor_date, factor_value)
+
+            if daily_df is not None and not daily_df.empty:
+                daily_records.extend(daily_df.to_dict("records"))
+
+        if not daily_records:
+            return
+
+        for record in daily_records:
             for pk in primary_keys:
-                if pk not in df_cols:
+                if pk not in record:
                     raise AdapterSchemaMismatchError(
-                        f"Dataset 'daily_qfq': primary key column '{pk}' missing from response for {ts_code}"
+                        f"Dataset 'daily_qfq': primary key column '{pk}' missing from response"
                     )
+            ts_code = record.get("ts_code")
+            trade_date = record.get("trade_date")
+            adj_factor = adj_by_key.get((ts_code, trade_date))
+            latest = latest_adj_by_code.get(ts_code)
+            price_factor = (
+                adj_factor / latest[1]
+                if adj_factor is not None and latest is not None and latest[1] != 0
+                else None
+            )
 
-            for record in df.to_dict("records"):
-                row: dict[str, Any] = {}
-                for field in expected_fields:
-                    row[field] = record.get(field)
-                row["source_table"] = source_table
-                row["ingested_at"] = ingested_at
-                yield row
+            row: dict[str, Any] = {}
+            for field in expected_fields:
+                row[field] = (
+                    _adjust_price(record.get(field), price_factor)
+                    if field in {"open", "high", "low", "close", "pre_close", "change"}
+                    else record.get(field)
+                )
+            row["source_table"] = source_table
+            row["ingested_at"] = ingested_at
+            yield row
 
     def _fetch_suspend_d(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
         df = _call_api(

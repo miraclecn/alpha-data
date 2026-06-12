@@ -56,6 +56,40 @@ class ResearchSourceContractTest(unittest.TestCase):
             self.assertTrue(result.ok)
             self.assertEqual(result.errors, ())
 
+    def test_contract_check_warns_for_missing_optional_benchmark_views_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+            build_research_source_db(source_db, target_db, supplemental_db)
+
+            result = check_research_source_contract(target_db)
+
+            self.assertTrue(result.ok)
+            self.assertEqual(result.errors, ())
+            self.assertIn("Missing optional benchmark view/table: market_benchmark_daily", result.warnings)
+            self.assertIn("Missing optional benchmark view/table: industry_benchmark_daily", result.warnings)
+
+    def test_contract_check_strict_benchmark_requires_optional_views(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            source_db = root / "raw.duckdb"
+            supplemental_db = root / "supplemental.duckdb"
+            target_db = root / "research_source.duckdb"
+            create_research_source_fixture(source_db, supplemental_db)
+            build_research_source_db(source_db, target_db, supplemental_db)
+
+            result = check_research_source_contract(
+                target_db,
+                strict_benchmark_contract=True,
+            )
+
+            self.assertFalse(result.ok)
+            self.assertIn("Missing optional benchmark view/table: market_benchmark_daily", result.errors)
+            self.assertIn("Missing optional benchmark view/table: industry_benchmark_daily", result.errors)
+
     def test_contract_check_warns_for_missing_industry_name_only(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "research_source.duckdb"

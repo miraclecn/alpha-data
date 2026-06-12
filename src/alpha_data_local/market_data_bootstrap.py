@@ -23,6 +23,7 @@ def build_research_source_db(
     source_db: str | Path,
     target_db: str | Path,
     supplemental_db: str | Path | None = None,
+    enable_benchmark_views: bool = False,
 ) -> dict[str, Any]:
     import duckdb
 
@@ -335,6 +336,10 @@ def build_research_source_db(
     _build_stock_bar_normalized_daily(conn)
     if imported_raw_index_daily:
         _build_index_daily_bar_pit(conn)
+    if enable_benchmark_views:
+        _build_benchmark_views(conn)
+    else:
+        _drop_benchmark_views(conn)
 
     conn.execute(
         """
@@ -491,6 +496,33 @@ def build_research_source_db(
             FROM index_daily_bar_pit
             """
         )
+    if enable_benchmark_views:
+        conn.execute(
+            """
+            INSERT INTO dataset_registry
+            SELECT
+                'market_benchmark_daily',
+                'green',
+                'optional v2 equal-weight market benchmark returns derived from normalized bars',
+                COUNT(*),
+                MIN(trade_date),
+                MAX(trade_date)
+            FROM market_benchmark_daily
+            """
+        )
+        conn.execute(
+            """
+            INSERT INTO dataset_registry
+            SELECT
+                'industry_benchmark_daily',
+                'green',
+                'optional v2 industry benchmark returns; UNKNOWN is excluded as a real industry',
+                COUNT(*),
+                MIN(trade_date),
+                MAX(trade_date)
+            FROM industry_benchmark_daily
+            """
+        )
     _write_data_spine_registry(
         conn,
         source_path=source_path,
@@ -505,6 +537,18 @@ def build_research_source_db(
         SELECT dataset_id, status, row_count, earliest_date, latest_date
         FROM dataset_registry
         ORDER BY dataset_id
+        """
+    ).fetchall()
+    relation_rows = conn.execute(
+        """
+        SELECT table_name
+        FROM information_schema.tables
+        WHERE table_schema='main'
+        UNION
+        SELECT table_name
+        FROM information_schema.views
+        WHERE table_schema='main'
+        ORDER BY table_name
         """
     ).fetchall()
     if supplemental_path is not None:
@@ -526,6 +570,7 @@ def build_research_source_db(
             }
             for dataset_id, status, row_count, earliest_date, latest_date in summary_rows
         ],
+        "tables": [name for (name,) in relation_rows],
     }
 
 
@@ -1475,6 +1520,105 @@ def _build_stock_bar_normalized_daily(conn: Any) -> None:
            AND i.rn = 1
         """
     )
+
+
+def _build_benchmark_views(conn: Any) -> None:
+    conn.execute(
+        """
+        CREATE OR REPLACE VIEW market_benchmark_daily AS
+        WITH normalized AS (
+            SELECT
+                trade_date,
+                code,
+                close,
+                row_number() OVER (
+                    PARTITION BY code
+                    ORDER BY trade_date
+                ) AS trade_index
+            FROM stock_bar_normalized_daily
+            WHERE close IS NOT NULL
+              AND close > 0.0
+        ),
+        horizons AS (
+            SELECT 1 AS horizon_d
+            UNION ALL SELECT 5
+            UNION ALL SELECT 10
+        ),
+        returns AS (
+            SELECT
+                base.trade_date,
+                horizon.horizon_d,
+                'close' AS label_base,
+                future.close / base.close - 1.0 AS stock_ret
+            FROM normalized AS base
+            CROSS JOIN horizons AS horizon
+            INNER JOIN normalized AS future
+                ON future.code = base.code
+               AND future.trade_index = base.trade_index + horizon.horizon_d
+        )
+        SELECT
+            trade_date,
+            horizon_d,
+            label_base,
+            avg(stock_ret) AS market_ret,
+            count(*) AS sample_count
+        FROM returns
+        GROUP BY trade_date, horizon_d, label_base
+        """
+    )
+    conn.execute(
+        """
+        CREATE OR REPLACE VIEW industry_benchmark_daily AS
+        WITH normalized AS (
+            SELECT
+                trade_date,
+                code,
+                industry_code,
+                close,
+                row_number() OVER (
+                    PARTITION BY code
+                    ORDER BY trade_date
+                ) AS trade_index
+            FROM stock_bar_normalized_daily
+            WHERE close IS NOT NULL
+              AND close > 0.0
+              AND industry_code IS NOT NULL
+              AND industry_code <> 'UNKNOWN'
+        ),
+        horizons AS (
+            SELECT 1 AS horizon_d
+            UNION ALL SELECT 5
+            UNION ALL SELECT 10
+        ),
+        returns AS (
+            SELECT
+                base.trade_date,
+                base.industry_code,
+                horizon.horizon_d,
+                'close' AS label_base,
+                future.close / base.close - 1.0 AS stock_ret
+            FROM normalized AS base
+            CROSS JOIN horizons AS horizon
+            INNER JOIN normalized AS future
+                ON future.code = base.code
+               AND future.trade_index = base.trade_index + horizon.horizon_d
+        )
+        SELECT
+            trade_date,
+            industry_code,
+            horizon_d,
+            label_base,
+            avg(stock_ret) AS industry_ret,
+            count(*) AS peer_count
+        FROM returns
+        GROUP BY trade_date, industry_code, horizon_d, label_base
+        """
+    )
+
+
+def _drop_benchmark_views(conn: Any) -> None:
+    conn.execute("DROP VIEW IF EXISTS market_benchmark_daily")
+    conn.execute("DROP VIEW IF EXISTS industry_benchmark_daily")
 
 
 def _preferred_attached_source(conn: Any, table_name: str) -> str | None:

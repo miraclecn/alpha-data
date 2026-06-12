@@ -75,6 +75,25 @@ alpha-data-local export-normalized-bars \
   --format parquet
 ```
 
+Optional v2 benchmark helper views:
+
+```bash
+alpha-data-local build-research-source-db \
+  --source-db output/raw.duckdb \
+  --target-db output/research_source.duckdb \
+  --supplemental-db output/pit_reference_staging.duckdb \
+  --enable-benchmark-views
+
+alpha-data-local check-research-source-contract \
+  --db output/research_source.duckdb \
+  --strict-benchmark-contract
+
+alpha-data-local export-benchmark-views \
+  --db output/research_source.duckdb \
+  --output-dir output/exports/benchmark_views \
+  --format parquet
+```
+
 See [VPA/ML Consumer Contract](/home/nan/alpha-data-local/docs/vpa_ml_consumer_contract.md).
 
 `stock_bar_normalized_daily` preserves normalized bars even when source-data issues exist.
@@ -91,6 +110,11 @@ PIT industry matches are standardized to `industry_code='UNKNOWN'` and
 `industry_name='UNKNOWN'`; this does not quarantine price data, but downstream
 portfolio construction should constrain UNKNOWN industry exposure. Alpha-data
 only publishes the standardized fields and quality flags.
+
+`market_benchmark_daily` and `industry_benchmark_daily` are additive v2 helper
+views for downstream relative-return label construction. They are off by default,
+do not alter `stock_bar_normalized_daily`, and do not move ML labels, predictions,
+portfolio targets, orders, or NAV into this project.
 
 The server exposes:
 
