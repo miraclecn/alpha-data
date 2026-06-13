@@ -1,3 +1,13 @@
+# Moved
+
+The open-source data-foundation version of this project is now maintained as Market Loom:
+
+https://github.com/miraclecn/market-loom
+
+This repository is kept for historical reference.
+
+---
+
 # alpha-data-local
 
 Standalone local data service extracted from `alpha-find-v2`.
