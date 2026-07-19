@@ -9,7 +9,7 @@ from __future__ import annotations
 import logging
 from datetime import UTC, datetime, timedelta
 from numbers import Real
-from typing import Any, Iterator
+from typing import Any, Iterator, Sequence
 
 from alpha_data_local.data_ingest.adapters.base import (
     AdapterPermissionError,
@@ -79,6 +79,11 @@ _SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
     "express":       ("ts_code", "ann_date", "end_date", "revenue", "operate_profit", "total_profit", "n_income", "total_assets", "total_hldr_eqy_exc_min_int", "diluted_eps", "diluted_roe", "yoy_net_profit"),
 }
 
+_FINA_INDICATOR_BATCH_SIZE = 10
+_FINA_INDICATOR_ROW_CAP = 100
+_FINA_INDICATOR_LOOKBACK_DAYS = 550
+
+
 
 def _check_primary_keys(dataset_id: str, row: dict[str, Any]) -> None:
     """Raise AdapterSchemaMismatchError if any primary key is missing from the row."""
@@ -141,6 +146,111 @@ def _iter_calendar_dates(since: str | None, until: str | None) -> Iterator[str]:
         yield current.strftime("%Y%m%d")
         current += timedelta(days=1)
 
+def _fina_indicator_disclosure_candidates(
+    pro: Any,
+    *,
+    since: str,
+    until: str,
+) -> list[str]:
+    """Return deduplicated stock codes with actual disclosures in the scan window."""
+    candidates: set[str] = set()
+    for actual_date in _iter_calendar_dates(since, until):
+        frame = _call_api(pro.disclosure_date, actual_date=actual_date)
+        if frame is None or frame.empty:
+            continue
+        if "ts_code" not in frame.columns:
+            raise AdapterSchemaMismatchError(
+                "Dataset 'fina_indicator': disclosure_date response is missing ts_code"
+            )
+        candidates.update(str(value) for value in frame["ts_code"].dropna() if value)
+    return sorted(candidates)
+
+
+def _fina_indicator_stock_universe(pro: Any) -> list[str]:
+    """Return listed, paused, and delisted stock codes for reconciliation."""
+    codes: set[str] = set()
+    for list_status in ("L", "P", "D"):
+        frame = _call_api(
+            pro.stock_basic,
+            list_status=list_status,
+            fields="ts_code",
+        )
+        if frame is None or frame.empty:
+            continue
+        if "ts_code" not in frame.columns:
+            raise AdapterSchemaMismatchError(
+                "Dataset 'fina_indicator': stock_basic response is missing ts_code"
+            )
+        codes.update(str(value) for value in frame["ts_code"].dropna() if value)
+    return sorted(codes)
+
+
+def _fetch_fina_indicator_frames(
+    pro: Any,
+    *,
+    ts_codes: Sequence[str],
+    start_date: str,
+    end_date: str,
+    row_cap: int = _FINA_INDICATOR_ROW_CAP,
+) -> Iterator[Any]:
+    """Fetch an ordinary fina_indicator batch without accepting capped results."""
+    if not ts_codes:
+        return
+    frame = _call_api(
+        pro.fina_indicator,
+        ts_code=",".join(ts_codes),
+        start_date=start_date,
+        end_date=end_date,
+    )
+    if frame is None or frame.empty:
+        return
+    if len(frame) < row_cap:
+        yield frame
+        return
+
+    if len(ts_codes) > 1:
+        midpoint = len(ts_codes) // 2
+        yield from _fetch_fina_indicator_frames(
+            pro,
+            ts_codes=ts_codes[:midpoint],
+            start_date=start_date,
+            end_date=end_date,
+            row_cap=row_cap,
+        )
+        yield from _fetch_fina_indicator_frames(
+            pro,
+            ts_codes=ts_codes[midpoint:],
+            start_date=start_date,
+            end_date=end_date,
+            row_cap=row_cap,
+        )
+        return
+
+    if start_date == end_date:
+        raise AdapterSchemaMismatchError(
+            "Dataset 'fina_indicator': response remains capped for one stock and one date"
+        )
+
+    start_value = datetime.strptime(start_date, "%Y%m%d").date()
+    end_value = datetime.strptime(end_date, "%Y%m%d").date()
+    midpoint = start_value + (end_value - start_value) // 2
+    right_start = midpoint + timedelta(days=1)
+    yield from _fetch_fina_indicator_frames(
+        pro,
+        ts_codes=ts_codes,
+        start_date=start_date,
+        end_date=midpoint.strftime("%Y%m%d"),
+        row_cap=row_cap,
+    )
+    yield from _fetch_fina_indicator_frames(
+        pro,
+        ts_codes=ts_codes,
+        start_date=right_start.strftime("%Y%m%d"),
+        end_date=end_date,
+        row_cap=row_cap,
+    )
+
+
 
 def _adjust_price(value: Any, factor: float | None) -> float | None:
     if value is None or factor is None:
@@ -179,7 +289,15 @@ class TushareAdapter:
         token: str | None = None,
         *,
         _client: Any | None = None,
+        fina_indicator_mode: str = "daily",
+        fina_indicator_report_since: str | None = None,
     ) -> None:
+        if fina_indicator_mode not in {"daily", "weekly"}:
+            raise ValueError(
+                "fina_indicator_mode must be either 'daily' or 'weekly'"
+            )
+        self._fina_indicator_mode = fina_indicator_mode
+        self._fina_indicator_report_since = fina_indicator_report_since
         if _client is not None:
             self._pro = _client
         else:
@@ -394,13 +512,55 @@ class TushareAdapter:
     # ------------------------------------------------------------------
 
     def _fetch_fina_indicator(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        if since is not None:
-            for ann_date in _iter_calendar_dates(since, until):
-                df = _call_api(self._pro.fina_indicator, ann_date=ann_date)
-                yield from _df_to_rows(df, "fina_indicator", "tushare.fina_indicator")
+        scan_until = until or datetime.now(UTC).strftime("%Y%m%d")
+        scan_since = since or scan_until
+        if self._fina_indicator_mode == "weekly":
+            ts_codes = _fina_indicator_stock_universe(self._pro)
+        else:
+            ts_codes = _fina_indicator_disclosure_candidates(
+                self._pro,
+                since=scan_since,
+                until=scan_until,
+            )
+        if not ts_codes:
             return
-        df = _call_api(self._pro.fina_indicator, ann_date=until)
-        yield from _df_to_rows(df, "fina_indicator", "tushare.fina_indicator")
+
+        report_since = self._fina_indicator_report_since
+        if report_since is None:
+            report_until_date = datetime.strptime(scan_until, "%Y%m%d").date()
+            report_since = (
+                report_until_date - timedelta(days=_FINA_INDICATOR_LOOKBACK_DAYS)
+            ).strftime("%Y%m%d")
+
+        rows_by_key: dict[tuple[str, str, str], dict[str, Any]] = {}
+        for offset in range(0, len(ts_codes), _FINA_INDICATOR_BATCH_SIZE):
+            batch = ts_codes[offset:offset + _FINA_INDICATOR_BATCH_SIZE]
+            for frame in _fetch_fina_indicator_frames(
+                self._pro,
+                ts_codes=batch,
+                start_date=report_since,
+                end_date=scan_until,
+            ):
+                for row in _df_to_rows(
+                    frame,
+                    "fina_indicator",
+                    "tushare.fina_indicator",
+                ):
+                    ann_date = row.get("ann_date")
+                    if (
+                        self._fina_indicator_mode == "daily"
+                        and not (ann_date and scan_since <= str(ann_date) <= scan_until)
+                    ):
+                        continue
+                    key = (
+                        str(row["ts_code"]),
+                        str(row["end_date"]),
+                        str(row["ann_date"]),
+                    )
+                    rows_by_key[key] = row
+
+        for key in sorted(rows_by_key):
+            yield rows_by_key[key]
 
     def _fetch_income(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
         df = _call_api(

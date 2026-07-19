@@ -251,7 +251,17 @@ class EffectiveSinceTest(unittest.TestCase):
     def test_announcement_date_uses_trade_date_cursor(self) -> None:
         state = self._make_state("20260423", "20231231")
         result = _effective_since("fina_indicator", state, None)
-        self.assertEqual(result, "20260424")
+        self.assertEqual(result, "20260418")
+
+    def test_fina_indicator_reuses_seven_calendar_days(self) -> None:
+        state = self._make_state("20260719", "20260331")
+        result = _effective_since("fina_indicator", state, None)
+        self.assertEqual(result, "20260714")
+
+    def test_fina_indicator_explicit_repair_since_is_honored(self) -> None:
+        state = self._make_state("20260719", "20260331")
+        result = _effective_since("fina_indicator", state, "20260425")
+        self.assertEqual(result, "20260425")
 
     def test_announcement_date_updates_trade_date_cursor(self) -> None:
         state = self._make_state("20260423", "20231231")
@@ -322,6 +332,35 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(r.dataset_id, "trade_cal")
         self.assertEqual(r.status, "success")
         self.assertEqual(r.rows_added, 5)
+
+    def test_successful_empty_fina_scan_advances_through_until(self) -> None:
+        adapter = FakeAdapter("fake", {"fina_indicator": []})
+        config = _minimal_config(
+            dataset_id="fina_indicator",
+            adapter_names=["fake"],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "raw.duckdb"
+            report = sync(
+                raw_db_path=db_path,
+                config=config,
+                adapter_map={"fake": adapter},
+                until="20260719",
+            )
+            conn = duckdb.connect(str(db_path), read_only=True)
+            state_date = conn.execute(
+                """
+                SELECT last_trade_date
+                FROM meta.dataset_sync_state
+                WHERE dataset_id = 'fina_indicator'
+                """
+            ).fetchone()[0]
+            conn.close()
+
+        self.assertEqual(report.results[0].status, "success")
+        self.assertEqual(report.results[0].rows_added, 0)
+        self.assertEqual(state_date, "20260719")
 
     def test_permission_error_marks_permission_denied_not_retried(self) -> None:
         config = _minimal_config(dataset_id="trade_cal", adapter_names=["perm"])
@@ -499,7 +538,8 @@ class InitWorkspaceTest(unittest.TestCase):
             init_workspace(ws)
             config = load_data_sources_config(ws / "config" / "data_sources.toml")
             self.assertEqual(config.schema_version, 1)
-            self.assertFalse(config.datasets["fina_indicator"].enabled)
+            self.assertTrue(config.datasets["fina_indicator"].enabled)
+            self.assertEqual(config.datasets["fina_indicator"].credit_tier, 2000)
 
 
 # ---------------------------------------------------------------------------

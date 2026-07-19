@@ -28,7 +28,7 @@ EXPECTED_DATASETS = {
     "fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express",
 }
 FIVE_K_DATASETS = {
-    "fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express",
+    "income", "balancesheet", "cashflow", "forecast", "express",
 }
 
 
@@ -73,6 +73,13 @@ def test_5000_credit_datasets_default_disabled():
         assert not config.datasets[ds_id].enabled, (
             f"Dataset '{ds_id}' (5000-credit) should default to enabled=false"
         )
+
+
+def test_fina_indicator_defaults_to_verified_ordinary_endpoint_tier():
+    config = load_data_sources_config(_TEMPLATE_PATH)
+    dataset = config.datasets["fina_indicator"]
+    assert dataset.enabled is True
+    assert dataset.credit_tier == 2000
 
 
 def test_priority_returns_only_enabled_adapters():

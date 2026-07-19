@@ -195,7 +195,7 @@ class ConfigModelsTest(unittest.TestCase):
     def test_5000_credit_datasets_default_disabled(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
         config = load_data_sources_config(self._template_path())
-        gated = ["fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express"]
+        gated = ["income", "balancesheet", "cashflow", "forecast", "express"]
         for ds_id in gated:
             self.assertFalse(
                 config.datasets[ds_id].enabled,
@@ -214,7 +214,7 @@ class ConfigModelsTest(unittest.TestCase):
     def test_priority_for_disabled_dataset_is_empty(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
         config = load_data_sources_config(self._template_path())
-        self.assertEqual(config.priority("fina_indicator"), ())
+        self.assertEqual(config.priority("income"), ())
 
     def test_malformed_config_unknown_adapter_raises(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
@@ -274,7 +274,8 @@ class ConfigModelsTest(unittest.TestCase):
         config = load_data_sources_config(self._template_path())
         enabled = config.enabled_datasets()
         self.assertIn("daily", enabled)
-        self.assertNotIn("fina_indicator", enabled)
+        self.assertIn("fina_indicator", enabled)
+        self.assertNotIn("income", enabled)
 
 
 # ---------------------------------------------------------------------------

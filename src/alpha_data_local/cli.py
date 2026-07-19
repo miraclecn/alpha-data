@@ -51,7 +51,12 @@ def main(argv: list[str] | None = None) -> None:
         adapter_map: dict[str, Any] = {}
         if config.adapters.get("tushare") and config.adapters["tushare"].enabled:
             try:
-                adapter_map["tushare"] = TushareAdapter()
+                adapter_map["tushare"] = TushareAdapter(
+                    fina_indicator_mode=args.fina_indicator_mode,
+                    fina_indicator_report_since=(
+                        args.fina_indicator_report_since or None
+                    ),
+                )
             except Exception as exc:  # adapter packages are optional at runtime
                 print(f"[WARN] Could not initialise TushareAdapter: {exc}", file=sys.stderr)
         if config.adapters.get("akshare") and config.adapters["akshare"].enabled:
@@ -253,6 +258,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     sync_cmd.add_argument("--reset", default="")
     sync_cmd.add_argument("--since", default="")
     sync_cmd.add_argument("--until", default="")
+    sync_cmd.add_argument(
+        "--fina-indicator-mode",
+        choices=("daily", "weekly"),
+        default="daily",
+    )
+    sync_cmd.add_argument("--fina-indicator-report-since", default="")
     sync_cmd.add_argument("--dry-run", action="store_true", default=False)
 
     audit_cmd = subparsers.add_parser("audit-data", help="Run checks on a raw DuckDB.")

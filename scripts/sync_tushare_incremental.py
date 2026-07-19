@@ -25,10 +25,20 @@ NON_EVENT_REFERENCE_TABLES = (
 def main() -> None:
     args = _parse_args()
     until = args.until or datetime.now().strftime("%Y%m%d")
+    fina_indicator_mode = _resolve_fina_indicator_mode(
+        until,
+        args.fina_indicator_mode,
+    )
     temp_reference_db = PROJECT_ROOT / "output" / f".pit_reference_staging_{until}.duckdb"
     temp_reference_db.unlink(missing_ok=True)
 
-    _run_cli("sync", "--raw-db", str(RAW_DB), "--config", str(CONFIG), "--until", until)
+    _run_cli(
+        "sync",
+        "--raw-db", str(RAW_DB),
+        "--config", str(CONFIG),
+        "--until", until,
+        "--fina-indicator-mode", fina_indicator_mode,
+    )
     _run_cli("build-reference-staging-db", "--target-db", str(temp_reference_db), "--end-date", until)
     _copy_non_event_reference_tables(temp_reference_db, REFERENCE_DB)
     _refresh_market_events(REFERENCE_DB, until, args.market_event_interval_seconds)
@@ -46,12 +56,24 @@ def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Incrementally sync Tushare-backed DuckDB data.")
     parser.add_argument("--until", default="", help="Target end date in YYYYMMDD. Defaults to today.")
     parser.add_argument(
+        "--fina-indicator-mode",
+        choices=("auto", "daily", "weekly"),
+        default="auto",
+        help="Use disclosure candidates daily and full-universe reconciliation on Fridays.",
+    )
+    parser.add_argument(
         "--market-event-interval-seconds",
         type=float,
         default=0.6,
         help="Sleep between paginated market-event Tushare requests.",
     )
     return parser.parse_args()
+
+
+def _resolve_fina_indicator_mode(until: str, requested: str) -> str:
+    if requested != "auto":
+        return requested
+    return "weekly" if datetime.strptime(until, "%Y%m%d").weekday() == 4 else "daily"
 
 
 def _run_cli(*args: str) -> None:

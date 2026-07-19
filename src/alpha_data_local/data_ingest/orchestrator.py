@@ -245,6 +245,13 @@ def _effective_since(
     axis = DATASET_INCREMENTAL_AXIS.get(dataset_id, "static")
     if axis == "static":
         return None
+    if dataset_id == "fina_indicator":
+        if cli_since is not None:
+            return cli_since
+        if state is None or state.last_trade_date is None:
+            return None
+        last_scan = datetime.strptime(state.last_trade_date, "%Y%m%d").date()
+        return (last_scan - timedelta(days=5)).strftime("%Y%m%d")
     if state is None:
         return cli_since
 
@@ -484,9 +491,12 @@ def sync(
             last_row_count=total_rows,
             error_message=error_msg,
         )
-        # Update last dates from what was actually written
-        if final_status == "success" and total_rows > 0:
-            # Re-query to get actual max dates written
+        # Fundamental disclosure scans track the successfully scanned-through
+        # date, including empty disclosure days. Other datasets retain their
+        # row-derived cursor behavior.
+        if final_status == "success" and ds_id == "fina_indicator":
+            new_state.last_trade_date = until or datetime.now(UTC).strftime("%Y%m%d")
+        elif final_status == "success" and total_rows > 0:
             _update_last_date_from_db(conn, new_state, ds_id)
         _record_state(conn, new_state)
 
