@@ -20,6 +20,7 @@ from typing import Any, Literal
 from .adapters.base import (
     AdapterPermissionError,
     AdapterRateLimitError,
+    AdapterSchemaMismatchError,
     AdapterUnavailable,
 )
 from .config_models import DataSourcesConfig
@@ -197,7 +198,24 @@ def _write_dataset(conn: Any, dataset_id: str, rows: list[dict[str, Any]]) -> in
 
     table_name = DATASET_TABLE_NAME[dataset_id]
     pks = DATASET_PRIMARY_KEYS.get(dataset_id, ())
-    columns = list(rows[0].keys())
+    row_columns = list(rows[0].keys())
+    target_columns = {
+        str(info[1])
+        for info in conn.execute(f"PRAGMA table_info('{table_name}')").fetchall()
+    }
+    extra_columns = set(row_columns) - target_columns
+    allowed_legacy_metadata = (
+        {"source_table", "ingested_at"}
+        if dataset_id == "fina_indicator"
+        else set()
+    )
+    unexpected_columns = extra_columns - allowed_legacy_metadata
+    if unexpected_columns:
+        raise AdapterSchemaMismatchError(
+            f"Dataset '{dataset_id}': target table '{table_name}' is missing "
+            f"columns {sorted(unexpected_columns)}"
+        )
+    columns = [column for column in row_columns if column in target_columns]
     staging_table = f"_staging_{table_name}"
 
     conn.execute(f"DROP TABLE IF EXISTS {staging_table}")
