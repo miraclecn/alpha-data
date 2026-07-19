@@ -78,9 +78,13 @@ def test_incremental_axis_covers_all_datasets() -> None:
 
 
 def test_incremental_axis_values_are_valid() -> None:
-    valid = {"trade_date", "period_end", "static"}
+    valid = {"trade_date", "ann_date", "period_end", "static"}
     for dataset_id, axis in DATASET_INCREMENTAL_AXIS.items():
         assert axis in valid, f"dataset {dataset_id!r} has invalid axis {axis!r}"
+
+
+def test_fina_indicator_advances_by_announcement_date() -> None:
+    assert DATASET_INCREMENTAL_AXIS["fina_indicator"] == "ann_date"
 
 
 # ---------------------------------------------------------------------------

@@ -89,8 +89,8 @@ priority = ["tushare"]
 # ---------------------------------------------------------------------------
 
 [datasets.fina_indicator]
-enabled = false   # requires 5000 Tushare credits
-credit_tier = 5000
+enabled = true    # ordinary endpoint with non-empty ts_code; VIP is not used
+credit_tier = 2000
 priority = ["tushare"]
 
 [datasets.income]

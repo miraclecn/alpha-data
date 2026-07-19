@@ -12,8 +12,12 @@ from typing import Any
 import pandas as pd
 import pytest
 
+import alpha_data_local.data_ingest.adapters.tushare_adapter as tushare_adapter_module
 from alpha_data_local.data_ingest.adapters.base import AdapterPermissionError
-from alpha_data_local.data_ingest.adapters.tushare_adapter import TushareAdapter
+from alpha_data_local.data_ingest.adapters.tushare_adapter import (
+    TushareAdapter,
+    configure_safe_tushare_request_interval,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -23,6 +27,17 @@ from alpha_data_local.data_ingest.adapters.tushare_adapter import TushareAdapter
 
 class FakeTushareClient:
     """Fake pro_api returning canned DataFrames for fundamental endpoints."""
+
+    def disclosure_date(self, actual_date: str = "", **kwargs: Any) -> pd.DataFrame:
+        return pd.DataFrame([{
+            "ts_code": "000001.SZ",
+            "actual_date": actual_date,
+        }])
+
+    def stock_basic(self, list_status: str = "L", **kwargs: Any) -> pd.DataFrame:
+        if list_status != "L":
+            return pd.DataFrame(columns=["ts_code"])
+        return pd.DataFrame([{"ts_code": "000001.SZ"}])
 
     def fina_indicator(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
         return pd.DataFrame([{
@@ -127,6 +142,74 @@ class FakeTushareClient:
         }])
 
 
+class RecordingFinaIndicatorClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.disclosure_calls: list[dict[str, Any]] = []
+        self.fina_calls: list[dict[str, Any]] = []
+
+    def disclosure_date(self, actual_date: str = "", **kwargs: Any) -> pd.DataFrame:
+        self.disclosure_calls.append({"actual_date": actual_date, **kwargs})
+        return super().disclosure_date(actual_date=actual_date, **kwargs)
+
+    def fina_indicator(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
+        self.fina_calls.append({"ts_code": ts_code, **kwargs})
+        rows = []
+        for ann_date in ("20260423", "20260424"):
+            row = super().fina_indicator(ts_code=ts_code, **kwargs).iloc[0].to_dict()
+            row["ann_date"] = ann_date
+            rows.append(row)
+        return pd.DataFrame(rows)
+
+
+class CappedBatchClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.batch_sizes: list[int] = []
+
+    def disclosure_date(self, actual_date: str = "", **kwargs: Any) -> pd.DataFrame:
+        return pd.DataFrame([
+            {"ts_code": "000001.SZ", "actual_date": actual_date},
+            {"ts_code": "000002.SZ", "actual_date": actual_date},
+        ])
+
+    def fina_indicator(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
+        codes = ts_code.split(",")
+        self.batch_sizes.append(len(codes))
+        if len(codes) > 1:
+            return pd.DataFrame([
+                {
+                    "ts_code": codes[index % len(codes)],
+                    "ann_date": "20260424",
+                    "end_date": f"{2020 + index // 4:04d}{('0331', '0630', '0930', '1231')[index % 4]}",
+                }
+                for index in range(100)
+            ])
+        row = super().fina_indicator(ts_code=ts_code, **kwargs).iloc[0].to_dict()
+        row["ts_code"] = ts_code
+        row["ann_date"] = "20260424"
+        return pd.DataFrame([row])
+
+
+class CappedSingleStockClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.windows: list[tuple[str, str]] = []
+
+    def fina_indicator(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
+        window = (kwargs["start_date"], kwargs["end_date"])
+        self.windows.append(window)
+        if window == ("20240101", "20260424"):
+            return pd.DataFrame([
+                {
+                    "ts_code": ts_code,
+                    "ann_date": "20260424",
+                    "end_date": f"{2020 + index // 4:04d}{('0331', '0630', '0930', '1231')[index % 4]}",
+                }
+                for index in range(100)
+            ])
+        row = super().fina_indicator(ts_code=ts_code, **kwargs).iloc[0].to_dict()
+        row["ann_date"] = "20260424"
+        return pd.DataFrame([row])
+
+
 @pytest.fixture()
 def adapter() -> TushareAdapter:
     return TushareAdapter(_client=FakeTushareClient())
@@ -150,7 +233,7 @@ def test_supports_fundamentals(adapter: TushareAdapter, dataset_id: str) -> None
 
 
 def test_fina_indicator_source_table(adapter: TushareAdapter) -> None:
-    rows = list(adapter.fetch("fina_indicator", since=None, until="20231231", full=True))
+    rows = list(adapter.fetch("fina_indicator", since=None, until="20240430", full=True))
     assert len(rows) == 1
     row = rows[0]
     assert row["source_table"] == "tushare.fina_indicator"
@@ -158,7 +241,7 @@ def test_fina_indicator_source_table(adapter: TushareAdapter) -> None:
 
 
 def test_fina_indicator_columns(adapter: TushareAdapter) -> None:
-    rows = list(adapter.fetch("fina_indicator", since=None, until="20231231", full=True))
+    rows = list(adapter.fetch("fina_indicator", since=None, until="20240430", full=True))
     row = rows[0]
     expected_cols = (
         "ts_code", "ann_date", "end_date", "eps", "roe", "roa",
@@ -170,6 +253,80 @@ def test_fina_indicator_columns(adapter: TushareAdapter) -> None:
         assert col in row, f"Missing column: {col}"
     assert row["ts_code"] == "000001.SZ"
     assert row["end_date"] == "20231231"
+
+
+def test_fina_indicator_daily_uses_disclosures_and_non_empty_codes() -> None:
+    client = RecordingFinaIndicatorClient()
+    adapter = TushareAdapter(_client=client, fina_indicator_mode="daily")
+
+    rows = list(
+        adapter.fetch(
+            "fina_indicator",
+            since="20260423",
+            until="20260424",
+            full=False,
+        )
+    )
+
+    assert {row["ann_date"] for row in rows} == {"20260423", "20260424"}
+    assert client.disclosure_calls == [
+        {"actual_date": "20260423"},
+        {"actual_date": "20260424"},
+    ]
+    assert len(client.fina_calls) == 1
+    assert all(call["ts_code"] for call in client.fina_calls)
+    assert all("ann_date" not in call for call in client.fina_calls)
+    assert all("start_date" in call and "end_date" in call for call in client.fina_calls)
+
+
+def test_fina_indicator_splits_a_capped_stock_batch() -> None:
+    client = CappedBatchClient()
+    rows = list(
+        TushareAdapter(_client=client).fetch(
+            "fina_indicator",
+            since="20260424",
+            until="20260424",
+            full=False,
+        )
+    )
+
+    assert len(rows) == 2
+    assert client.batch_sizes == [2, 1, 1]
+
+
+def test_fina_indicator_splits_a_capped_single_stock_date_window() -> None:
+    client = CappedSingleStockClient()
+    rows = list(
+        TushareAdapter(
+            _client=client,
+            fina_indicator_report_since="20240101",
+        ).fetch(
+            "fina_indicator",
+            since="20260424",
+            until="20260424",
+            full=False,
+        )
+    )
+
+    assert len(rows) == 1
+    assert client.windows[0] == ("20240101", "20260424")
+    assert len(client.windows) == 3
+
+
+def test_configures_a_safe_default_below_200_calls_per_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TUSHARE_REQUEST_INTERVAL_SECONDS", raising=False)
+
+    configure_safe_tushare_request_interval()
+
+    assert float(tushare_adapter_module.os.environ["TUSHARE_REQUEST_INTERVAL_SECONDS"]) >= 0.35
+
+
+def test_preserves_a_slower_explicit_tushare_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TUSHARE_REQUEST_INTERVAL_SECONDS", "0.50")
+
+    configure_safe_tushare_request_interval()
+
+    assert tushare_adapter_module.os.environ["TUSHARE_REQUEST_INTERVAL_SECONDS"] == "0.50"
 
 
 # ---------------------------------------------------------------------------
@@ -245,6 +402,9 @@ def test_express_fetch(adapter: TushareAdapter) -> None:
 
 
 class _PermissionClient:
+    def disclosure_date(self, **kwargs: Any) -> pd.DataFrame:
+        return pd.DataFrame([{"ts_code": "000001.SZ"}])
+
     def fina_indicator(self, **kwargs: Any) -> pd.DataFrame:
         raise Exception("permission denied 40203")
 

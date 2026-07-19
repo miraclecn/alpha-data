@@ -26,6 +26,9 @@ from alpha_data_local.data_ingest.orchestrator import (
     _load_state,
     _record_state,
     _effective_since,
+    _update_last_date,
+    _update_last_date_from_db,
+    _write_dataset,
     sync,
     SyncReport,
 )
@@ -246,6 +249,43 @@ class EffectiveSinceTest(unittest.TestCase):
         result = _effective_since("daily", state, None)
         self.assertEqual(result, "20240106")
 
+    def test_announcement_date_uses_trade_date_cursor(self) -> None:
+        state = self._make_state("20260423", "20231231")
+        result = _effective_since("fina_indicator", state, None)
+        self.assertEqual(result, "20260418")
+
+    def test_fina_indicator_reuses_seven_calendar_days(self) -> None:
+        state = self._make_state("20260719", "20260331")
+        result = _effective_since("fina_indicator", state, None)
+        self.assertEqual(result, "20260714")
+
+    def test_fina_indicator_explicit_repair_since_is_honored(self) -> None:
+        state = self._make_state("20260719", "20260331")
+        result = _effective_since("fina_indicator", state, "20260425")
+        self.assertEqual(result, "20260425")
+
+    def test_announcement_date_updates_trade_date_cursor(self) -> None:
+        state = self._make_state("20260423", "20231231")
+        _update_last_date(
+            state,
+            "fina_indicator",
+            [{"ann_date": "20260424"}],
+        )
+        self.assertEqual(state.last_trade_date, "20260424")
+        self.assertEqual(state.last_period_end, "20231231")
+
+    def test_announcement_date_restores_trade_date_cursor_from_db(self) -> None:
+        state = self._make_state(None, "20231231")
+        conn = duckdb.connect(":memory:")
+        conn.execute("CREATE TABLE pit_fina_indicator (ann_date VARCHAR)")
+        conn.execute("INSERT INTO pit_fina_indicator VALUES ('20260423'), ('20260424')")
+        try:
+            _update_last_date_from_db(conn, state, "fina_indicator")
+        finally:
+            conn.close()
+        self.assertEqual(state.last_trade_date, "20260424")
+        self.assertEqual(state.last_period_end, "20231231")
+
     def test_incremental_returns_later_of_state_and_cli(self) -> None:
         state = self._make_state("20240105")
         # cli_since is later
@@ -293,6 +333,82 @@ class DispatcherTest(unittest.TestCase):
         self.assertEqual(r.dataset_id, "trade_cal")
         self.assertEqual(r.status, "success")
         self.assertEqual(r.rows_added, 5)
+
+    def test_successful_empty_fina_scan_advances_through_until(self) -> None:
+        adapter = FakeAdapter("fake", {"fina_indicator": []})
+        config = _minimal_config(
+            dataset_id="fina_indicator",
+            adapter_names=["fake"],
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "raw.duckdb"
+            report = sync(
+                raw_db_path=db_path,
+                config=config,
+                adapter_map={"fake": adapter},
+                until="20260719",
+            )
+            conn = duckdb.connect(str(db_path), read_only=True)
+            state_date = conn.execute(
+                """
+                SELECT last_trade_date
+                FROM meta.dataset_sync_state
+                WHERE dataset_id = 'fina_indicator'
+                """
+            ).fetchone()[0]
+            conn.close()
+
+        self.assertEqual(report.results[0].status, "success")
+        self.assertEqual(report.results[0].rows_added, 0)
+        self.assertEqual(state_date, "20260719")
+
+    def test_write_fina_indicator_supports_legacy_table_without_metadata(self) -> None:
+        conn = duckdb.connect(":memory:")
+        conn.execute(
+            """
+            CREATE TABLE pit_fina_indicator (
+                ts_code VARCHAR, ann_date VARCHAR, end_date VARCHAR,
+                eps DOUBLE, roe DOUBLE, roa DOUBLE, gross_margin DOUBLE,
+                netprofit_margin DOUBLE, current_ratio DOUBLE,
+                debt_to_assets DOUBLE, revenue_ps DOUBLE,
+                netprofit_yoy DOUBLE, dt_netprofit_yoy DOUBLE, or_yoy DOUBLE,
+                q_sales_yoy DOUBLE, assets_yoy DOUBLE, equity_yoy DOUBLE
+            )
+            """
+        )
+        row = {
+            "ts_code": "000001.SZ",
+            "ann_date": "20260425",
+            "end_date": "20260331",
+            "eps": 1.0,
+            "roe": 10.0,
+            "roa": 2.0,
+            "gross_margin": 30.0,
+            "netprofit_margin": 20.0,
+            "current_ratio": 1.5,
+            "debt_to_assets": 45.0,
+            "revenue_ps": 5.0,
+            "netprofit_yoy": 8.0,
+            "dt_netprofit_yoy": 7.0,
+            "or_yoy": 6.0,
+            "q_sales_yoy": 5.0,
+            "assets_yoy": 4.0,
+            "equity_yoy": 3.0,
+            "source_table": "tushare.fina_indicator",
+            "ingested_at": datetime.now(UTC),
+        }
+
+        try:
+            written = _write_dataset(conn, "fina_indicator", [row])
+            stored = conn.execute(
+                "SELECT ts_code, ann_date, end_date, roe FROM pit_fina_indicator"
+            ).fetchone()
+        finally:
+            conn.close()
+
+        self.assertEqual(written, 1)
+        self.assertEqual(stored, ("000001.SZ", "20260425", "20260331", 10.0))
 
     def test_permission_error_marks_permission_denied_not_retried(self) -> None:
         config = _minimal_config(dataset_id="trade_cal", adapter_names=["perm"])
@@ -470,7 +586,8 @@ class InitWorkspaceTest(unittest.TestCase):
             init_workspace(ws)
             config = load_data_sources_config(ws / "config" / "data_sources.toml")
             self.assertEqual(config.schema_version, 1)
-            self.assertFalse(config.datasets["fina_indicator"].enabled)
+            self.assertTrue(config.datasets["fina_indicator"].enabled)
+            self.assertEqual(config.datasets["fina_indicator"].credit_tier, 2000)
 
 
 # ---------------------------------------------------------------------------

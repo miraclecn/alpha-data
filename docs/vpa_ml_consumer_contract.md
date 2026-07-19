@@ -6,6 +6,7 @@
 - Provide `stock_bar_normalized_daily`.
 - Provide reference, `data_quality_usability_flags`, and quality audit artifacts.
 - Preserve raw and normalized market data even when a row has a quality issue.
+- Optionally provide v2 benchmark helper views for downstream relative-return labels.
 
 ## 2. downstream VPA responsibilities
 
@@ -16,6 +17,10 @@
 
 - Build future-return labels, ranking labels, features, model training, and predictions.
 - Build portfolio targets, orders, NAV, and backtest metrics.
+- Own all three-model semantics: Absolute Ranker labels/scores, Active Ranker labels/scores,
+  Risk Model labels/probabilities, final trade scores, and model artifacts.
+- Treat alpha-data industry fields as metadata for label/portfolio constraints, not as
+  direct model features unless a downstream legacy path explicitly opts into that behavior.
 
 ## 4. `stock_bar_normalized_daily` schema
 
@@ -67,6 +72,40 @@
 - `portfolio targets`
 - `orders`
 - `NAV`
+- `absolute_label`
+- `active_label`
+- `risk_prob`
+- `trade_score`
+
+## 6a. Optional v2 benchmark helper views
+
+Benchmark views are additive and disabled unless the research-source build is run with
+benchmark support enabled. They do not change `stock_bar_normalized_daily`, do not produce
+per-stock future-return labels, and do not make alpha-data responsible for downstream ML
+label construction.
+
+`market_benchmark_daily` columns:
+
+- `trade_date`
+- `horizon_d`
+- `label_base`
+- `market_ret`
+- `sample_count`
+
+`industry_benchmark_daily` columns:
+
+- `trade_date`
+- `industry_code`
+- `horizon_d`
+- `label_base`
+- `industry_ret`
+- `peer_count`
+
+`industry_code='UNKNOWN'` is not emitted as a real industry benchmark. UNKNOWN remains a
+valid normalized-bar attribution value and a downstream portfolio-exposure concern.
+Downstream ML may join these views to construct `market_excess_ret`,
+`industry_excess_ret`, `active_score`, and `active_label`, but those derived labels remain
+downstream-owned.
 
 ## 7. Quality report interpretation
 
@@ -96,6 +135,11 @@
 
 `UNRESOLVED_ADJ_FACTOR_JUMP` defaults to quarantine because unexplained adjustment-factor jumps can pollute adjusted prices, returns, VPA labels, future-return labels, and backtests. Alpha-data publishes `affected_start` and `affected_end`; downstream VPA, ML feature, ML label, and backtest pipelines should exclude samples for that code where the sample date falls inside the affected window.
 
+For benchmark calculations, `benchmark_exclusion_flags` can be materialized from
+`data_quality_usability_flags`. It expands code/date issue windows where
+`usable_for_ml_label=false`; `MISSING_LIMIT` and `MISSING_INDUSTRY_CODE` remain available
+for feature/label construction under the rules above.
+
 ## 9. Known limitations
 
 - Industry naming depends on staged PIT data completeness.
@@ -104,3 +148,5 @@
 - Some tradeability states can still fall back to OHLC-derived heuristics when official rows are absent.
 - `data_quality_usability_flags` is a source-data contract, not a strategy signal.
 - Alpha-data does not generate VPA labels, future-return labels, predictions, portfolios, orders, positions, or NAV.
+- Optional benchmark helper views are v2 compatibility surfaces; older consumers can ignore
+  them and still satisfy the main normalized-bar contract.

@@ -51,7 +51,12 @@ def main(argv: list[str] | None = None) -> None:
         adapter_map: dict[str, Any] = {}
         if config.adapters.get("tushare") and config.adapters["tushare"].enabled:
             try:
-                adapter_map["tushare"] = TushareAdapter()
+                adapter_map["tushare"] = TushareAdapter(
+                    fina_indicator_mode=args.fina_indicator_mode,
+                    fina_indicator_report_since=(
+                        args.fina_indicator_report_since or None
+                    ),
+                )
             except Exception as exc:  # adapter packages are optional at runtime
                 print(f"[WARN] Could not initialise TushareAdapter: {exc}", file=sys.stderr)
         if config.adapters.get("akshare") and config.adapters["akshare"].enabled:
@@ -124,12 +129,16 @@ def main(argv: list[str] | None = None) -> None:
                 source_db=Path(args.source_db),
                 target_db=Path(args.target_db),
                 supplemental_db=Path(args.supplemental_db) if args.supplemental_db else None,
+                enable_benchmark_views=args.enable_benchmark_views,
             )
         )
         return
 
     if args.command == "audit-market-data-quality":
-        from .market_data_quality import write_market_data_quality_audit
+        from .market_data_quality import (
+            materialize_benchmark_exclusion_flags,
+            write_market_data_quality_audit,
+        )
 
         report = write_market_data_quality_audit(
             source_db=Path(args.source_db),
@@ -140,6 +149,10 @@ def main(argv: list[str] | None = None) -> None:
             max_unresolved_adj_factor_jump=args.max_unresolved_adj_factor_jump,
             max_missing_limit=args.max_missing_limit,
         )
+        if args.materialize_benchmark_exclusions:
+            report["benchmark_exclusion_flags"] = materialize_benchmark_exclusion_flags(
+                Path(args.source_db)
+            )
         _dump_json(report)
         if not report["ok"]:
             sys.exit(1)
@@ -148,7 +161,10 @@ def main(argv: list[str] | None = None) -> None:
     if args.command == "check-research-source-contract":
         from .research_source_contract import check_research_source_contract, result_to_dict
 
-        result = check_research_source_contract(Path(args.db))
+        result = check_research_source_contract(
+            Path(args.db),
+            strict_benchmark_contract=args.strict_benchmark_contract,
+        )
         _dump_json(result_to_dict(result))
         if not result.ok:
             sys.exit(1)
@@ -177,6 +193,34 @@ def main(argv: list[str] | None = None) -> None:
         finally:
             conn.close()
         _dump_json({"db": str(source_db), "output_path": str(output_path), "format": format_name})
+        return
+
+    if args.command == "export-benchmark-views":
+        import duckdb
+
+        source_db = Path(args.db).expanduser().resolve()
+        output_dir = Path(args.output_dir).expanduser().resolve()
+        output_dir.mkdir(parents=True, exist_ok=True)
+        format_name = args.format.lower()
+        output_paths: dict[str, str] = {}
+        conn = duckdb.connect(str(source_db), read_only=True)
+        try:
+            for table_name in ("market_benchmark_daily", "industry_benchmark_daily"):
+                suffix = "parquet" if format_name == "parquet" else "csv"
+                output_path = output_dir / f"{table_name}.{suffix}"
+                escaped_output_path = str(output_path).replace("'", "''")
+                if format_name == "parquet":
+                    conn.execute(
+                        f"COPY {table_name} TO '{escaped_output_path}' (FORMAT PARQUET)"
+                    )
+                else:
+                    conn.execute(
+                        f"COPY {table_name} TO '{escaped_output_path}' (HEADER, DELIMITER ',')"
+                    )
+                output_paths[table_name] = str(output_path)
+        finally:
+            conn.close()
+        _dump_json({"db": str(source_db), "output_paths": output_paths, "format": format_name})
         return
 
     if args.command == "inspect-db":
@@ -214,6 +258,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     sync_cmd.add_argument("--reset", default="")
     sync_cmd.add_argument("--since", default="")
     sync_cmd.add_argument("--until", default="")
+    sync_cmd.add_argument(
+        "--fina-indicator-mode",
+        choices=("daily", "weekly"),
+        default="daily",
+    )
+    sync_cmd.add_argument("--fina-indicator-report-since", default="")
     sync_cmd.add_argument("--dry-run", action="store_true", default=False)
 
     audit_cmd = subparsers.add_parser("audit-data", help="Run checks on a raw DuckDB.")
@@ -244,6 +294,12 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     build_cmd.add_argument("--source-db", default="output/raw.duckdb")
     build_cmd.add_argument("--target-db", default="output/research_source.duckdb")
     build_cmd.add_argument("--supplemental-db", default="")
+    build_cmd.add_argument(
+        "--enable-benchmark-views",
+        action="store_true",
+        default=False,
+        help="Also create optional v2 market_benchmark_daily and industry_benchmark_daily views.",
+    )
 
     quality_cmd = subparsers.add_parser(
         "audit-market-data-quality",
@@ -261,12 +317,24 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     quality_cmd.add_argument("--fail-on-high-severity", action="store_true")
     quality_cmd.add_argument("--max-unresolved-adj-factor-jump", type=int, default=None)
     quality_cmd.add_argument("--max-missing-limit", type=int, default=None)
+    quality_cmd.add_argument(
+        "--materialize-benchmark-exclusions",
+        action="store_true",
+        default=False,
+        help="Materialize benchmark_exclusion_flags from ML-label unusable quality windows.",
+    )
 
     contract_cmd = subparsers.add_parser(
         "check-research-source-contract",
         help="Check whether research_source.duckdb satisfies VPA/ML source contract.",
     )
     contract_cmd.add_argument("--db", default="output/research_source.duckdb")
+    contract_cmd.add_argument(
+        "--strict-benchmark-contract",
+        action="store_true",
+        default=False,
+        help="Treat missing optional benchmark views as contract errors.",
+    )
 
     export_normalized_cmd = subparsers.add_parser(
         "export-normalized-bars",
@@ -278,6 +346,17 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="output/exports/stock_bar_normalized_daily",
     )
     export_normalized_cmd.add_argument("--format", choices=["parquet", "csv"], default="parquet")
+
+    export_benchmark_cmd = subparsers.add_parser(
+        "export-benchmark-views",
+        help="Export optional market_benchmark_daily and industry_benchmark_daily as Parquet or CSV.",
+    )
+    export_benchmark_cmd.add_argument("--db", default="output/research_source.duckdb")
+    export_benchmark_cmd.add_argument(
+        "--output-dir",
+        default="output/exports/benchmark_views",
+    )
+    export_benchmark_cmd.add_argument("--format", choices=["parquet", "csv"], default="parquet")
 
     inspect_cmd = subparsers.add_parser("inspect-db", help="Print a DuckDB table summary as JSON.")
     inspect_cmd.add_argument("--db", default="output/research_source.duckdb")

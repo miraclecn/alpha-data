@@ -19,7 +19,7 @@ from alpha_data_local.data_ingest.adapters.base import (
 )
 from alpha_data_local.data_ingest.schemas import ALL_DATASET_IDS
 
-_VALID_AXES = {"trade_date", "period_end", "static"}
+_VALID_AXES = {"trade_date", "ann_date", "period_end", "static"}
 
 
 # ---------------------------------------------------------------------------

@@ -36,7 +36,7 @@ def test_static_specs_keys_match_dataset_primary_keys():
 # ---------------------------------------------------------------------------
 
 
-_VALID_AXES = {"trade_date", "period_end", "static"}
+_VALID_AXES = {"trade_date", "ann_date", "period_end", "static"}
 
 
 def test_every_spec_has_non_empty_primary_keys():

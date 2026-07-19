@@ -399,7 +399,7 @@ DATASET_INCREMENTAL_AXIS: dict[str, str] = {
     "index_daily":      "trade_date",
     "index_weight":     "trade_date",
     "index_member_all": "static",
-    "fina_indicator":   "period_end",
+    "fina_indicator":   "ann_date",
     "income":           "period_end",
     "balancesheet":     "period_end",
     "cashflow":         "period_end",

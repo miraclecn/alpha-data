@@ -20,6 +20,7 @@ from typing import Any, Literal
 from .adapters.base import (
     AdapterPermissionError,
     AdapterRateLimitError,
+    AdapterSchemaMismatchError,
     AdapterUnavailable,
 )
 from .config_models import DataSourcesConfig
@@ -197,7 +198,24 @@ def _write_dataset(conn: Any, dataset_id: str, rows: list[dict[str, Any]]) -> in
 
     table_name = DATASET_TABLE_NAME[dataset_id]
     pks = DATASET_PRIMARY_KEYS.get(dataset_id, ())
-    columns = list(rows[0].keys())
+    row_columns = list(rows[0].keys())
+    target_columns = {
+        str(info[1])
+        for info in conn.execute(f"PRAGMA table_info('{table_name}')").fetchall()
+    }
+    extra_columns = set(row_columns) - target_columns
+    allowed_legacy_metadata = (
+        {"source_table", "ingested_at"}
+        if dataset_id == "fina_indicator"
+        else set()
+    )
+    unexpected_columns = extra_columns - allowed_legacy_metadata
+    if unexpected_columns:
+        raise AdapterSchemaMismatchError(
+            f"Dataset '{dataset_id}': target table '{table_name}' is missing "
+            f"columns {sorted(unexpected_columns)}"
+        )
+    columns = [column for column in row_columns if column in target_columns]
     staging_table = f"_staging_{table_name}"
 
     conn.execute(f"DROP TABLE IF EXISTS {staging_table}")
@@ -245,11 +263,18 @@ def _effective_since(
     axis = DATASET_INCREMENTAL_AXIS.get(dataset_id, "static")
     if axis == "static":
         return None
+    if dataset_id == "fina_indicator":
+        if cli_since is not None:
+            return cli_since
+        if state is None or state.last_trade_date is None:
+            return None
+        last_scan = datetime.strptime(state.last_trade_date, "%Y%m%d").date()
+        return (last_scan - timedelta(days=5)).strftime("%Y%m%d")
     if state is None:
         return cli_since
 
     last: str | None = (
-        state.last_trade_date if axis == "trade_date" else state.last_period_end
+        state.last_period_end if axis == "period_end" else state.last_trade_date
     )
     if last is None:
         return cli_since
@@ -272,6 +297,10 @@ def _update_last_date(
         return
     if axis == "trade_date":
         dates = [r.get("trade_date") for r in rows if r.get("trade_date")]
+        if dates:
+            state.last_trade_date = max(dates)
+    elif axis == "ann_date":
+        dates = [r.get("ann_date") for r in rows if r.get("ann_date")]
         if dates:
             state.last_trade_date = max(dates)
     else:
@@ -480,9 +509,12 @@ def sync(
             last_row_count=total_rows,
             error_message=error_msg,
         )
-        # Update last dates from what was actually written
-        if final_status == "success" and total_rows > 0:
-            # Re-query to get actual max dates written
+        # Fundamental disclosure scans track the successfully scanned-through
+        # date, including empty disclosure days. Other datasets retain their
+        # row-derived cursor behavior.
+        if final_status == "success" and ds_id == "fina_indicator":
+            new_state.last_trade_date = until or datetime.now(UTC).strftime("%Y%m%d")
+        elif final_status == "success" and total_rows > 0:
             _update_last_date_from_db(conn, new_state, ds_id)
         _record_state(conn, new_state)
 
@@ -611,6 +643,10 @@ def _update_last_date_from_db(conn: Any, state: DatasetSyncState, dataset_id: st
     try:
         if axis == "trade_date":
             row = conn.execute(f"SELECT MAX(trade_date) FROM {table}").fetchone()
+            if row and row[0]:
+                state.last_trade_date = row[0]
+        elif axis == "ann_date":
+            row = conn.execute(f"SELECT MAX(ann_date) FROM {table}").fetchone()
             if row and row[0]:
                 state.last_trade_date = row[0]
         else:

@@ -12,6 +12,7 @@ import duckdb
 from alpha_data_local.market_data_quality import (
     DataQualityIssueType,
     data_quality_usability_rule,
+    materialize_benchmark_exclusion_flags,
     materialize_data_quality_usability_flags,
 )
 from tests.fixtures.research_source_fixture import create_data_quality_usability_fixture
@@ -253,6 +254,50 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
             ).days
             self.assertGreater(calendar_days, 60)
 
+    def test_benchmark_exclusion_flags_expand_high_severity_windows(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            db_path = Path(temp_dir) / "research_source.duckdb"
+            expected = create_data_quality_usability_fixture(db_path)
+
+            result = materialize_benchmark_exclusion_flags(db_path)
+
+            self.assertEqual(result["benchmark_exclusion_flags_rows"], 71)
+            conn = duckdb.connect(str(db_path), read_only=True)
+            try:
+                missing_limit_excluded = conn.execute(
+                    """
+                    SELECT count(*)
+                    FROM benchmark_exclusion_flags
+                    WHERE trade_date=? AND code=? AND issue_type='MISSING_LIMIT'
+                    """,
+                    [expected["missing_limit_trade_date"], expected["code"]],
+                ).fetchone()[0]
+                missing_industry_excluded = conn.execute(
+                    """
+                    SELECT count(*)
+                    FROM benchmark_exclusion_flags
+                    WHERE trade_date=? AND code=? AND issue_type='MISSING_INDUSTRY_CODE'
+                    """,
+                    [expected["missing_industry_trade_date"], expected["code"]],
+                ).fetchone()[0]
+                jump_window_rows = conn.execute(
+                    """
+                    SELECT min(trade_date), max(trade_date), count(*)
+                    FROM benchmark_exclusion_flags
+                    WHERE code=? AND issue_type='UNRESOLVED_ADJ_FACTOR_JUMP'
+                    """,
+                    [expected["code"]],
+                ).fetchone()
+            finally:
+                conn.close()
+
+            self.assertEqual(missing_limit_excluded, 0)
+            self.assertEqual(missing_industry_excluded, 0)
+            self.assertEqual(
+                jump_window_rows,
+                (expected["jump_affected_start"], expected["jump_affected_end"], 71),
+            )
+
     def test_incomplete_trading_date_flags_present_rows(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:
             db_path = Path(temp_dir) / "research_source.duckdb"
@@ -420,6 +465,47 @@ class DataQualityUsabilityFlagsTest(unittest.TestCase):
                 check=False,
             )
             self.assertNotEqual(result.returncode, 0)
+
+    def test_audit_cli_can_materialize_benchmark_exclusion_flags(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            db_path = root / "research_source.duckdb"
+            output_json = root / "quality.json"
+            create_data_quality_usability_fixture(db_path)
+
+            result = subprocess.run(
+                [
+                    "python3",
+                    "-m",
+                    "alpha_data_local",
+                    "audit-market-data-quality",
+                    "--db",
+                    str(db_path),
+                    "--output-json",
+                    str(output_json),
+                    "--materialize-benchmark-exclusions",
+                ],
+                cwd=Path(__file__).resolve().parents[1],
+                env={"PYTHONPATH": "src"},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 0, msg=result.stderr)
+            payload = json.loads(result.stdout)
+            self.assertEqual(
+                payload["benchmark_exclusion_flags"]["benchmark_exclusion_flags_rows"],
+                71,
+            )
+            conn = duckdb.connect(str(db_path), read_only=True)
+            try:
+                row_count = conn.execute(
+                    "SELECT count(*) FROM benchmark_exclusion_flags"
+                ).fetchone()[0]
+            finally:
+                conn.close()
+            self.assertEqual(row_count, 71)
 
             result = subprocess.run(
                 [
