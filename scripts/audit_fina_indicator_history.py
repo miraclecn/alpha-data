@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from alpha_data_local.data_ingest.adapters.tushare_adapter import TushareAdapter
+from alpha_data_local.data_ingest.adapters.tushare_adapter import (
+    TushareAdapter,
+    configure_safe_tushare_request_interval,
+)
 from alpha_data_local.data_ingest.orchestrator import _write_dataset
 from alpha_data_local.fina_indicator_audit import (
     FUNDAMENTAL_VALUE_FIELDS,
@@ -91,6 +94,7 @@ def _parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    configure_safe_tushare_request_interval()
     args = _parse_args()
     output_path = args.output or (
         PROJECT_ROOT

@@ -7,6 +7,8 @@ Wraps the Tushare pro_api to yield rows conforming to RAW_TABLE_DDL schemas.
 from __future__ import annotations
 
 import logging
+import os
+import time
 from datetime import UTC, datetime, timedelta
 from numbers import Real
 from typing import Any, Iterator, Sequence
@@ -79,10 +81,11 @@ _SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
     "express":       ("ts_code", "ann_date", "end_date", "revenue", "operate_profit", "total_profit", "n_income", "total_assets", "total_hldr_eqy_exc_min_int", "diluted_eps", "diluted_roe", "yoy_net_profit"),
 }
 
+_LAST_TUSHARE_CALL_AT = 0.0
 _FINA_INDICATOR_BATCH_SIZE = 10
 _FINA_INDICATOR_ROW_CAP = 100
 _FINA_INDICATOR_LOOKBACK_DAYS = 550
-
+_SAFE_TUSHARE_REQUEST_INTERVAL_SECONDS = "0.35"
 
 
 def _check_primary_keys(dataset_id: str, row: dict[str, Any]) -> None:
@@ -127,6 +130,7 @@ def _df_to_rows(df: Any, dataset_id: str, source_table: str) -> list[dict[str, A
 
 def _call_api(func: Any, *args: Any, **kwargs: Any) -> Any:
     """Call a Tushare API function, translating permission errors."""
+    _throttle_tushare_call()
     try:
         return func(*args, **kwargs)
     except Exception as exc:
@@ -134,6 +138,32 @@ def _call_api(func: Any, *args: Any, **kwargs: Any) -> Any:
         if "permission" in msg.lower() or any(code in msg for code in ("40", "403", "401")):
             raise AdapterPermissionError(msg) from exc
         raise
+
+
+def _throttle_tushare_call() -> None:
+    interval_text = os.getenv("TUSHARE_REQUEST_INTERVAL_SECONDS", "").strip()
+    if not interval_text:
+        return
+    try:
+        interval_seconds = float(interval_text)
+    except ValueError:
+        return
+    if interval_seconds <= 0.0:
+        return
+    global _LAST_TUSHARE_CALL_AT
+    now = time.monotonic()
+    wait_seconds = interval_seconds - (now - _LAST_TUSHARE_CALL_AT)
+    if wait_seconds > 0.0:
+        time.sleep(wait_seconds)
+    _LAST_TUSHARE_CALL_AT = time.monotonic()
+
+
+def configure_safe_tushare_request_interval() -> None:
+    """Set a conservative default below the 200-calls-per-minute limit."""
+    os.environ.setdefault(
+        "TUSHARE_REQUEST_INTERVAL_SECONDS",
+        _SAFE_TUSHARE_REQUEST_INTERVAL_SECONDS,
+    )
 
 
 def _iter_calendar_dates(since: str | None, until: str | None) -> Iterator[str]:
@@ -249,7 +279,6 @@ def _fetch_fina_indicator_frames(
         end_date=end_date,
         row_cap=row_cap,
     )
-
 
 
 def _adjust_price(value: Any, factor: float | None) -> float | None:

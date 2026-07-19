@@ -23,6 +23,11 @@ NON_EVENT_REFERENCE_TABLES = (
 
 
 def main() -> None:
+    from alpha_data_local.data_ingest.adapters.tushare_adapter import (
+        configure_safe_tushare_request_interval,
+    )
+
+    configure_safe_tushare_request_interval()
     args = _parse_args()
     until = args.until or datetime.now().strftime("%Y%m%d")
     fina_indicator_mode = _resolve_fina_indicator_mode(

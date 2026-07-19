@@ -12,8 +12,12 @@ from typing import Any
 import pandas as pd
 import pytest
 
+import alpha_data_local.data_ingest.adapters.tushare_adapter as tushare_adapter_module
 from alpha_data_local.data_ingest.adapters.base import AdapterPermissionError
-from alpha_data_local.data_ingest.adapters.tushare_adapter import TushareAdapter
+from alpha_data_local.data_ingest.adapters.tushare_adapter import (
+    TushareAdapter,
+    configure_safe_tushare_request_interval,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -307,6 +311,22 @@ def test_fina_indicator_splits_a_capped_single_stock_date_window() -> None:
     assert len(rows) == 1
     assert client.windows[0] == ("20240101", "20260424")
     assert len(client.windows) == 3
+
+
+def test_configures_a_safe_default_below_200_calls_per_minute(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("TUSHARE_REQUEST_INTERVAL_SECONDS", raising=False)
+
+    configure_safe_tushare_request_interval()
+
+    assert float(tushare_adapter_module.os.environ["TUSHARE_REQUEST_INTERVAL_SECONDS"]) >= 0.35
+
+
+def test_preserves_a_slower_explicit_tushare_interval(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TUSHARE_REQUEST_INTERVAL_SECONDS", "0.50")
+
+    configure_safe_tushare_request_interval()
+
+    assert tushare_adapter_module.os.environ["TUSHARE_REQUEST_INTERVAL_SECONDS"] == "0.50"
 
 
 # ---------------------------------------------------------------------------
