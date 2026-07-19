@@ -26,6 +26,8 @@ from alpha_data_local.data_ingest.orchestrator import (
     _load_state,
     _record_state,
     _effective_since,
+    _update_last_date,
+    _update_last_date_from_db,
     sync,
     SyncReport,
 )
@@ -245,6 +247,33 @@ class EffectiveSinceTest(unittest.TestCase):
         state = self._make_state("20240105")
         result = _effective_since("daily", state, None)
         self.assertEqual(result, "20240106")
+
+    def test_announcement_date_uses_trade_date_cursor(self) -> None:
+        state = self._make_state("20260423", "20231231")
+        result = _effective_since("fina_indicator", state, None)
+        self.assertEqual(result, "20260424")
+
+    def test_announcement_date_updates_trade_date_cursor(self) -> None:
+        state = self._make_state("20260423", "20231231")
+        _update_last_date(
+            state,
+            "fina_indicator",
+            [{"ann_date": "20260424"}],
+        )
+        self.assertEqual(state.last_trade_date, "20260424")
+        self.assertEqual(state.last_period_end, "20231231")
+
+    def test_announcement_date_restores_trade_date_cursor_from_db(self) -> None:
+        state = self._make_state(None, "20231231")
+        conn = duckdb.connect(":memory:")
+        conn.execute("CREATE TABLE pit_fina_indicator (ann_date VARCHAR)")
+        conn.execute("INSERT INTO pit_fina_indicator VALUES ('20260423'), ('20260424')")
+        try:
+            _update_last_date_from_db(conn, state, "fina_indicator")
+        finally:
+            conn.close()
+        self.assertEqual(state.last_trade_date, "20260424")
+        self.assertEqual(state.last_period_end, "20231231")
 
     def test_incremental_returns_later_of_state_and_cli(self) -> None:
         state = self._make_state("20240105")

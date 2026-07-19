@@ -394,11 +394,12 @@ class TushareAdapter:
     # ------------------------------------------------------------------
 
     def _fetch_fina_indicator(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
-            self._pro.fina_indicator,
-            ts_code="",
-            period=until,
-        )
+        if since is not None:
+            for ann_date in _iter_calendar_dates(since, until):
+                df = _call_api(self._pro.fina_indicator, ann_date=ann_date)
+                yield from _df_to_rows(df, "fina_indicator", "tushare.fina_indicator")
+            return
+        df = _call_api(self._pro.fina_indicator, ann_date=until)
         yield from _df_to_rows(df, "fina_indicator", "tushare.fina_indicator")
 
     def _fetch_income(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:

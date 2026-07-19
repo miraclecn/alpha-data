@@ -249,7 +249,7 @@ def _effective_since(
         return cli_since
 
     last: str | None = (
-        state.last_trade_date if axis == "trade_date" else state.last_period_end
+        state.last_period_end if axis == "period_end" else state.last_trade_date
     )
     if last is None:
         return cli_since
@@ -272,6 +272,10 @@ def _update_last_date(
         return
     if axis == "trade_date":
         dates = [r.get("trade_date") for r in rows if r.get("trade_date")]
+        if dates:
+            state.last_trade_date = max(dates)
+    elif axis == "ann_date":
+        dates = [r.get("ann_date") for r in rows if r.get("ann_date")]
         if dates:
             state.last_trade_date = max(dates)
     else:
@@ -611,6 +615,10 @@ def _update_last_date_from_db(conn: Any, state: DatasetSyncState, dataset_id: st
     try:
         if axis == "trade_date":
             row = conn.execute(f"SELECT MAX(trade_date) FROM {table}").fetchone()
+            if row and row[0]:
+                state.last_trade_date = row[0]
+        elif axis == "ann_date":
+            row = conn.execute(f"SELECT MAX(ann_date) FROM {table}").fetchone()
             if row and row[0]:
                 state.last_trade_date = row[0]
         else:

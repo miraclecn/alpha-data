@@ -58,7 +58,7 @@ class RawTableDDLTest(unittest.TestCase):
             self.assertIn(dataset_id, DATASET_INCREMENTAL_AXIS)
             self.assertIn(
                 DATASET_INCREMENTAL_AXIS[dataset_id],
-                {"trade_date", "period_end", "static"},
+                {"trade_date", "ann_date", "period_end", "static"},
             )
 
     def test_all_dataset_ids_present_in_table_name(self) -> None:

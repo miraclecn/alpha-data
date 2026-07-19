@@ -45,7 +45,7 @@ class DatasetSpec:
     dataset_id: str
     raw_table: str
     primary_keys: tuple[str, ...]
-    incremental_axis: Literal["trade_date", "period_end", "static"]
+    incremental_axis: Literal["trade_date", "ann_date", "period_end", "static"]
 
 
 # ---------------------------------------------------------------------------

@@ -127,6 +127,15 @@ class FakeTushareClient:
         }])
 
 
+class RecordingFinaIndicatorClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def fina_indicator(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
+        self.calls.append(dict(kwargs))
+        return super().fina_indicator(ts_code=ts_code, **kwargs)
+
+
 @pytest.fixture()
 def adapter() -> TushareAdapter:
     return TushareAdapter(_client=FakeTushareClient())
@@ -170,6 +179,26 @@ def test_fina_indicator_columns(adapter: TushareAdapter) -> None:
         assert col in row, f"Missing column: {col}"
     assert row["ts_code"] == "000001.SZ"
     assert row["end_date"] == "20231231"
+
+
+def test_fina_indicator_incremental_fetches_each_missing_announcement_date() -> None:
+    client = RecordingFinaIndicatorClient()
+    adapter = TushareAdapter(_client=client)
+
+    rows = list(
+        adapter.fetch(
+            "fina_indicator",
+            since="20260423",
+            until="20260424",
+            full=False,
+        )
+    )
+
+    assert len(rows) == 2
+    assert client.calls == [
+        {"ann_date": "20260423"},
+        {"ann_date": "20260424"},
+    ]
 
 
 # ---------------------------------------------------------------------------
