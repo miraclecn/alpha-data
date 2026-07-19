@@ -156,8 +156,8 @@ class RawTableDDLTest(unittest.TestCase):
             )
         conn.close()
 
-    def test_18_datasets_declared(self) -> None:
-        self.assertEqual(len(ALL_DATASET_IDS), 18)
+    def test_supported_datasets_declared(self) -> None:
+        self.assertEqual(len(ALL_DATASET_IDS), 21)
 
 
 # ---------------------------------------------------------------------------
@@ -179,10 +179,10 @@ class ConfigModelsTest(unittest.TestCase):
         config = load_data_sources_config(self._template_path())
         self.assertEqual(config.schema_version, 1)
 
-    def test_template_has_18_datasets(self) -> None:
+    def test_template_has_supported_datasets(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
         config = load_data_sources_config(self._template_path())
-        self.assertEqual(len(config.datasets), 18)
+        self.assertEqual(len(config.datasets), 21)
 
     def test_template_has_3_adapters(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
@@ -195,7 +195,7 @@ class ConfigModelsTest(unittest.TestCase):
     def test_5000_credit_datasets_default_disabled(self) -> None:
         from alpha_data_local.data_ingest.config_models import load_data_sources_config
         config = load_data_sources_config(self._template_path())
-        gated = ["income", "balancesheet", "cashflow", "forecast", "express"]
+        gated = ["income", "balancesheet", "cashflow"]
         for ds_id in gated:
             self.assertFalse(
                 config.datasets[ds_id].enabled,

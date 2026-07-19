@@ -157,6 +157,72 @@ RAW_TABLE_DDL: dict[str, str] = {
         )
     """,
 
+    "moneyflow": """
+        CREATE TABLE IF NOT EXISTS raw_moneyflow (
+            ts_code         VARCHAR,
+            trade_date      VARCHAR,
+            buy_sm_vol      DOUBLE,
+            buy_sm_amount   DOUBLE,
+            sell_sm_vol     DOUBLE,
+            sell_sm_amount  DOUBLE,
+            buy_md_vol      DOUBLE,
+            buy_md_amount   DOUBLE,
+            sell_md_vol     DOUBLE,
+            sell_md_amount  DOUBLE,
+            buy_lg_vol      DOUBLE,
+            buy_lg_amount   DOUBLE,
+            sell_lg_vol     DOUBLE,
+            sell_lg_amount  DOUBLE,
+            buy_elg_vol     DOUBLE,
+            buy_elg_amount  DOUBLE,
+            sell_elg_vol    DOUBLE,
+            sell_elg_amount DOUBLE,
+            net_mf_vol      DOUBLE,
+            net_mf_amount   DOUBLE,
+            source_table    VARCHAR,
+            ingested_at     TIMESTAMP
+        )
+    """,
+
+    "margin_detail": """
+        CREATE TABLE IF NOT EXISTS raw_margin_detail (
+            trade_date   VARCHAR,
+            ts_code      VARCHAR,
+            rzye         DOUBLE,
+            rqye         DOUBLE,
+            rzmre        DOUBLE,
+            rqyl         DOUBLE,
+            rzche        DOUBLE,
+            rqchl        DOUBLE,
+            rqmcl        DOUBLE,
+            rzrqye       DOUBLE,
+            source_table VARCHAR,
+            ingested_at  TIMESTAMP
+        )
+    """,
+
+    "top_list": """
+        CREATE TABLE IF NOT EXISTS raw_top_list (
+            trade_date    VARCHAR,
+            ts_code       VARCHAR,
+            name          VARCHAR,
+            close         DOUBLE,
+            pct_change    DOUBLE,
+            turnover_rate DOUBLE,
+            amount        DOUBLE,
+            l_sell        DOUBLE,
+            l_buy         DOUBLE,
+            l_amount      DOUBLE,
+            net_amount    DOUBLE,
+            net_rate      DOUBLE,
+            amount_rate   DOUBLE,
+            float_values  DOUBLE,
+            reason        VARCHAR,
+            source_table  VARCHAR,
+            ingested_at   TIMESTAMP
+        )
+    """,
+
     # index_daily -> raw_index_daily
     "index_daily": """
         CREATE TABLE IF NOT EXISTS raw_index_daily (
@@ -307,6 +373,7 @@ RAW_TABLE_DDL: dict[str, str] = {
             first_ann_date   VARCHAR,
             summary          VARCHAR,
             change_reason    VARCHAR,
+            update_flag      VARCHAR,
             ingested_at      TIMESTAMP,
             source_table     VARCHAR
         )
@@ -326,6 +393,9 @@ RAW_TABLE_DDL: dict[str, str] = {
             diluted_eps    DOUBLE,
             diluted_roe    DOUBLE,
             yoy_net_profit DOUBLE,
+            bps            DOUBLE,
+            perf_summary   VARCHAR,
+            update_flag    VARCHAR,
             ingested_at    TIMESTAMP,
             source_table   VARCHAR
         )
@@ -368,6 +438,9 @@ DATASET_PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "daily_qfq":        ("ts_code", "trade_date"),
     "suspend_d":        ("ts_code", "trade_date"),
     "stk_limit":        ("ts_code", "trade_date"),
+    "moneyflow":        ("ts_code", "trade_date"),
+    "margin_detail":    ("ts_code", "trade_date"),
+    "top_list":         ("trade_date", "ts_code", "reason"),
     "index_daily":      ("ts_code", "trade_date"),
     "index_weight":     ("index_code", "con_code", "trade_date"),
     "index_member_all": ("ts_code", "l3_code", "in_date"),
@@ -375,8 +448,8 @@ DATASET_PRIMARY_KEYS: dict[str, tuple[str, ...]] = {
     "income":           ("ts_code", "end_date", "ann_date", "report_type"),
     "balancesheet":     ("ts_code", "end_date", "ann_date", "report_type"),
     "cashflow":         ("ts_code", "end_date", "ann_date", "report_type"),
-    "forecast":         ("ts_code", "ann_date", "end_date"),
-    "express":          ("ts_code", "ann_date", "end_date"),
+    "forecast":         ("ts_code", "ann_date", "end_date", "update_flag", "type"),
+    "express":          ("ts_code", "ann_date", "end_date", "update_flag"),
 }
 
 # ---------------------------------------------------------------------------
@@ -396,6 +469,9 @@ DATASET_INCREMENTAL_AXIS: dict[str, str] = {
     "daily_qfq":        "trade_date",
     "suspend_d":        "trade_date",
     "stk_limit":        "trade_date",
+    "moneyflow":        "trade_date",
+    "margin_detail":    "trade_date",
+    "top_list":         "trade_date",
     "index_daily":      "trade_date",
     "index_weight":     "trade_date",
     "index_member_all": "static",
@@ -403,7 +479,7 @@ DATASET_INCREMENTAL_AXIS: dict[str, str] = {
     "income":           "period_end",
     "balancesheet":     "period_end",
     "cashflow":         "period_end",
-    "forecast":         "period_end",
+    "forecast":         "ann_date",
     "express":          "period_end",
 }
 
@@ -418,6 +494,9 @@ DATASET_TABLE_NAME: dict[str, str] = {
     "daily_qfq":        "raw_kline_qfq",
     "suspend_d":        "raw_suspend_d",
     "stk_limit":        "raw_stk_limit",
+    "moneyflow":        "raw_moneyflow",
+    "margin_detail":    "raw_margin_detail",
+    "top_list":         "raw_top_list",
     "index_daily":      "raw_index_daily",
     "index_weight":     "raw_index_weight",
     "index_member_all": "raw_index_member_all",
@@ -441,6 +520,9 @@ ALL_DATASET_IDS: tuple[str, ...] = (
     "daily_qfq",
     "suspend_d",
     "stk_limit",
+    "moneyflow",
+    "margin_detail",
+    "top_list",
     "index_daily",
     "index_weight",
     "index_member_all",

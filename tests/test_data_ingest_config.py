@@ -1,7 +1,7 @@
 """Verification tests for config_models.py and the packaged templates.
 
 Covers:
-- Load the packaged template; assert 18 datasets, 3 adapters
+- Load the packaged template; assert supported datasets and 3 adapters
 - Malformed config (unknown adapter in priority) raises ValueError with helpful message
 - 5000-credit datasets default enabled=false in template
 - priority() returns only enabled adapters
@@ -25,18 +25,19 @@ EXPECTED_DATASETS = {
     "adj_factor", "daily_qfq",
     "suspend_d", "stk_limit",
     "index_daily", "index_weight", "index_member_all",
+    "moneyflow", "margin_detail", "top_list",
     "fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express",
 }
 FIVE_K_DATASETS = {
-    "income", "balancesheet", "cashflow", "forecast", "express",
+    "income", "balancesheet", "cashflow",
 }
 
 
-def test_template_loads_18_datasets_and_3_adapters():
-    """Packaged template contains exactly 18 datasets and 3 adapters."""
+def test_template_loads_supported_datasets_and_3_adapters():
+    """Packaged template contains supported datasets and 3 adapters."""
     config = load_data_sources_config(_TEMPLATE_PATH)
     assert set(config.datasets.keys()) == EXPECTED_DATASETS, (
-        f"Expected 18 datasets; got {sorted(config.datasets.keys())}"
+        f"Unexpected datasets: {sorted(config.datasets.keys())}"
     )
     assert set(config.adapters.keys()) == {"tushare", "akshare", "baostock"}, (
         f"Expected 3 adapters; got {sorted(config.adapters.keys())}"

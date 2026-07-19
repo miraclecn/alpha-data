@@ -67,6 +67,21 @@ enabled = true
 credit_tier = 2000
 priority = ["tushare"]
 
+[datasets.moneyflow]
+enabled = true
+credit_tier = 2000
+priority = ["tushare"]
+
+[datasets.margin_detail]
+enabled = true
+credit_tier = 2000
+priority = ["tushare"]
+
+[datasets.top_list]
+enabled = true
+credit_tier = 2000
+priority = ["tushare"]
+
 [datasets.index_daily]
 enabled = true
 credit_tier = 2000
@@ -109,11 +124,11 @@ credit_tier = 5000
 priority = ["tushare"]
 
 [datasets.forecast]
-enabled = false   # requires 5000 Tushare credits
-credit_tier = 5000
+enabled = true    # ordinary ann_date endpoint; VIP period endpoint is not used
+credit_tier = 2000
 priority = ["tushare"]
 
 [datasets.express]
-enabled = false   # requires 5000 Tushare credits
-credit_tier = 5000
+enabled = true    # ordinary period endpoint; VIP period endpoint is not used
+credit_tier = 2000
 priority = ["tushare"]

@@ -123,6 +123,7 @@ class FakeTushareClient:
             "first_ann_date": "20240115",
             "summary": "业绩预增",
             "change_reason": "主营业务增长",
+            "update_flag": "0",
         }])
 
     def express(self, ts_code: str = "", **kwargs: Any) -> pd.DataFrame:
@@ -139,6 +140,9 @@ class FakeTushareClient:
             "diluted_eps": 1.5,
             "diluted_roe": 12.3,
             "yoy_net_profit": 8.0,
+            "bps": 10.5,
+            "perf_summary": "业绩快报",
+            "update_flag": "0",
         }])
 
 

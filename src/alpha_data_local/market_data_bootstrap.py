@@ -253,6 +253,7 @@ def build_research_source_db(
         WHERE available_date IS NOT NULL
         """
     )
+    auxiliary_pit_tables = _build_optional_auxiliary_pit_tables(conn)
 
     imported_industry = _materialize_optional_pit_table(
         conn,
@@ -482,6 +483,27 @@ def build_research_source_db(
             FROM index_basic_ref
             """
         )
+    for table_name, note, date_column in (
+        ("moneyflow_daily_pit", "lagged Tushare moneyflow rows available on the next observed trade date", "available_date"),
+        ("margin_detail_daily_pit", "lagged Tushare margin-detail rows available on the next observed trade date", "available_date"),
+        ("top_list_event_pit", "lagged Tushare top-list event rows available on the next observed trade date", "available_date"),
+        ("forecast_event_pit", "lagged Tushare forecast event rows available after announcement date", "available_date"),
+        ("express_event_pit", "lagged Tushare express event rows available after announcement date", "available_date"),
+    ):
+        if table_name in auxiliary_pit_tables:
+            conn.execute(
+                f"""
+                INSERT INTO dataset_registry
+                SELECT
+                    '{table_name}',
+                    'green',
+                    '{note}',
+                    COUNT(*),
+                    MIN({date_column}),
+                    MAX({date_column})
+                FROM {table_name}
+                """
+            )
     if imported_raw_index_daily:
         conn.execute(
             """
@@ -1029,6 +1051,270 @@ def _build_index_daily_bar_pit(conn: Any) -> None:
         FROM raw_index_daily
         """
     )
+
+
+def _build_optional_auxiliary_pit_tables(conn: Any) -> set[str]:
+    built: set[str] = set()
+    if _optional_source_has_columns(
+        conn,
+        table_name="raw_moneyflow",
+        required_columns={
+            "ts_code", "trade_date", "buy_sm_vol", "buy_sm_amount",
+            "sell_sm_vol", "sell_sm_amount", "buy_md_vol", "buy_md_amount",
+            "sell_md_vol", "sell_md_amount", "buy_lg_vol", "buy_lg_amount",
+            "sell_lg_vol", "sell_lg_amount", "buy_elg_vol", "buy_elg_amount",
+            "sell_elg_vol", "sell_elg_amount", "net_mf_vol", "net_mf_amount",
+        },
+    ):
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE moneyflow_daily_pit AS
+            SELECT
+                m.ts_code AS security_id,
+                m.trade_date,
+                (
+                    SELECT MIN(c.trade_date)
+                    FROM market_trade_calendar AS c
+                    WHERE c.trade_date > m.trade_date
+                ) AS available_date,
+                CAST(m.buy_sm_vol AS DOUBLE) AS buy_sm_vol,
+                CAST(m.buy_sm_amount AS DOUBLE) AS buy_sm_amount,
+                CAST(m.sell_sm_vol AS DOUBLE) AS sell_sm_vol,
+                CAST(m.sell_sm_amount AS DOUBLE) AS sell_sm_amount,
+                CAST(m.buy_md_vol AS DOUBLE) AS buy_md_vol,
+                CAST(m.buy_md_amount AS DOUBLE) AS buy_md_amount,
+                CAST(m.sell_md_vol AS DOUBLE) AS sell_md_vol,
+                CAST(m.sell_md_amount AS DOUBLE) AS sell_md_amount,
+                CAST(m.buy_lg_vol AS DOUBLE) AS buy_lg_vol,
+                CAST(m.buy_lg_amount AS DOUBLE) AS buy_lg_amount,
+                CAST(m.sell_lg_vol AS DOUBLE) AS sell_lg_vol,
+                CAST(m.sell_lg_amount AS DOUBLE) AS sell_lg_amount,
+                CAST(m.buy_elg_vol AS DOUBLE) AS buy_elg_vol,
+                CAST(m.buy_elg_amount AS DOUBLE) AS buy_elg_amount,
+                CAST(m.sell_elg_vol AS DOUBLE) AS sell_elg_vol,
+                CAST(m.sell_elg_amount AS DOUBLE) AS sell_elg_amount,
+                CAST(m.net_mf_vol AS DOUBLE) AS net_mf_vol,
+                CAST(m.net_mf_amount AS DOUBLE) AS net_mf_amount,
+                COALESCE(CAST(m.source_table AS VARCHAR), 'raw_moneyflow') AS source_table,
+                m.ingested_at
+            FROM source.raw_moneyflow AS m
+            INNER JOIN security_master_ref AS s
+                ON s.security_id = m.ts_code
+            WHERE m.trade_date IS NOT NULL
+              AND m.trade_date <> ''
+              AND available_date IS NOT NULL
+            """
+        )
+        built.add("moneyflow_daily_pit")
+
+    if _optional_source_has_columns(
+        conn,
+        table_name="raw_margin_detail",
+        required_columns={
+            "ts_code", "trade_date", "rzye", "rqye", "rzmre", "rqyl",
+            "rzche", "rqchl", "rqmcl", "rzrqye",
+        },
+    ):
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE margin_detail_daily_pit AS
+            SELECT
+                m.ts_code AS security_id,
+                m.trade_date,
+                (
+                    SELECT MIN(c.trade_date)
+                    FROM market_trade_calendar AS c
+                    WHERE c.trade_date > m.trade_date
+                ) AS available_date,
+                CAST(m.rzye AS DOUBLE) AS rzye,
+                CAST(m.rqye AS DOUBLE) AS rqye,
+                CAST(m.rzmre AS DOUBLE) AS rzmre,
+                CAST(m.rqyl AS DOUBLE) AS rqyl,
+                CAST(m.rzche AS DOUBLE) AS rzche,
+                CAST(m.rqchl AS DOUBLE) AS rqchl,
+                CAST(m.rqmcl AS DOUBLE) AS rqmcl,
+                CAST(m.rzrqye AS DOUBLE) AS rzrqye,
+                COALESCE(CAST(m.source_table AS VARCHAR), 'raw_margin_detail') AS source_table,
+                m.ingested_at
+            FROM source.raw_margin_detail AS m
+            INNER JOIN security_master_ref AS s
+                ON s.security_id = m.ts_code
+            WHERE m.trade_date IS NOT NULL
+              AND m.trade_date <> ''
+              AND available_date IS NOT NULL
+            """
+        )
+        built.add("margin_detail_daily_pit")
+
+    if _optional_source_has_columns(
+        conn,
+        table_name="raw_top_list",
+        required_columns={
+            "trade_date", "ts_code", "name", "close", "pct_change",
+            "turnover_rate", "amount", "l_sell", "l_buy", "l_amount",
+            "net_amount", "net_rate", "amount_rate", "float_values", "reason",
+        },
+    ):
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE top_list_event_pit AS
+            WITH ranked_top_list AS (
+                SELECT
+                    t.*,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY t.trade_date, t.ts_code, COALESCE(t.reason, '')
+                        ORDER BY
+                            CASE WHEN t.float_values IS NULL THEN 1 ELSE 0 END,
+                            t.ingested_at DESC,
+                            t.name
+                    ) AS row_rank
+                FROM source.raw_top_list AS t
+                WHERE t.trade_date IS NOT NULL
+                  AND t.trade_date <> ''
+            )
+            SELECT
+                t.ts_code AS security_id,
+                t.trade_date,
+                (
+                    SELECT MIN(c.trade_date)
+                    FROM market_trade_calendar AS c
+                    WHERE c.trade_date > t.trade_date
+                ) AS available_date,
+                CAST(t.name AS VARCHAR) AS name,
+                CAST(t.close AS DOUBLE) AS close,
+                CAST(t.pct_change AS DOUBLE) AS pct_change,
+                CAST(t.turnover_rate AS DOUBLE) AS turnover_rate,
+                CAST(t.amount AS DOUBLE) AS amount,
+                CAST(t.l_sell AS DOUBLE) AS l_sell,
+                CAST(t.l_buy AS DOUBLE) AS l_buy,
+                CAST(t.l_amount AS DOUBLE) AS l_amount,
+                CAST(t.net_amount AS DOUBLE) AS net_amount,
+                CAST(t.net_rate AS DOUBLE) AS net_rate,
+                CAST(t.amount_rate AS DOUBLE) AS amount_rate,
+                CAST(t.float_values AS DOUBLE) AS float_values,
+                CAST(t.reason AS VARCHAR) AS reason,
+                COALESCE(CAST(t.source_table AS VARCHAR), 'raw_top_list') AS source_table,
+                t.ingested_at
+            FROM ranked_top_list AS t
+            INNER JOIN security_master_ref AS s
+                ON s.security_id = t.ts_code
+            WHERE t.row_rank = 1
+              AND available_date IS NOT NULL
+            """
+        )
+        built.add("top_list_event_pit")
+
+    if _optional_source_has_columns(
+        conn,
+        table_name="raw_forecast",
+        required_columns={
+            "ts_code", "ann_date", "end_date", "type", "p_change_min",
+            "p_change_max", "net_profit_min", "net_profit_max",
+            "last_parent_net", "first_ann_date", "summary", "change_reason",
+            "update_flag",
+        },
+    ):
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE forecast_event_pit AS
+            SELECT
+                f.ts_code AS security_id,
+                f.ann_date AS announcement_date,
+                NULLIF(CAST(f.first_ann_date AS VARCHAR), '') AS first_announcement_date,
+                f.end_date AS period_end,
+                (
+                    SELECT MIN(c.trade_date)
+                    FROM market_trade_calendar AS c
+                    WHERE c.trade_date > f.ann_date
+                ) AS available_date,
+                CAST(f.type AS VARCHAR) AS forecast_type,
+                CAST(f.p_change_min AS DOUBLE) AS p_change_min,
+                CAST(f.p_change_max AS DOUBLE) AS p_change_max,
+                CAST(f.net_profit_min AS DOUBLE) AS net_profit_min,
+                CAST(f.net_profit_max AS DOUBLE) AS net_profit_max,
+                CAST(f.last_parent_net AS DOUBLE) AS last_parent_net,
+                CAST(f.summary AS VARCHAR) AS summary,
+                CAST(f.change_reason AS VARCHAR) AS change_reason,
+                CAST(f.update_flag AS VARCHAR) AS update_flag,
+                COALESCE(CAST(f.source_table AS VARCHAR), 'raw_forecast') AS source_table,
+                f.ingested_at
+            FROM source.raw_forecast AS f
+            INNER JOIN security_master_ref AS s
+                ON s.security_id = f.ts_code
+            WHERE f.ann_date IS NOT NULL
+              AND f.ann_date <> ''
+              AND available_date IS NOT NULL
+            """
+        )
+        built.add("forecast_event_pit")
+
+    if _optional_source_has_columns(
+        conn,
+        table_name="raw_express",
+        required_columns={
+            "ts_code", "ann_date", "end_date", "revenue", "operate_profit",
+            "total_profit", "n_income", "total_assets",
+            "total_hldr_eqy_exc_min_int", "diluted_eps", "diluted_roe",
+            "yoy_net_profit", "bps", "perf_summary", "update_flag",
+        },
+    ):
+        conn.execute(
+            """
+            CREATE OR REPLACE TABLE express_event_pit AS
+            SELECT
+                e.ts_code AS security_id,
+                e.ann_date AS announcement_date,
+                e.end_date AS period_end,
+                (
+                    SELECT MIN(c.trade_date)
+                    FROM market_trade_calendar AS c
+                    WHERE c.trade_date > e.ann_date
+                ) AS available_date,
+                CAST(e.revenue AS DOUBLE) AS revenue,
+                CAST(e.operate_profit AS DOUBLE) AS operate_profit,
+                CAST(e.total_profit AS DOUBLE) AS total_profit,
+                CAST(e.n_income AS DOUBLE) AS n_income,
+                CAST(e.total_assets AS DOUBLE) AS total_assets,
+                CAST(e.total_hldr_eqy_exc_min_int AS DOUBLE) AS total_hldr_eqy_exc_min_int,
+                CAST(e.diluted_eps AS DOUBLE) AS diluted_eps,
+                CAST(e.diluted_roe AS DOUBLE) AS diluted_roe,
+                CAST(e.yoy_net_profit AS DOUBLE) AS yoy_net_profit,
+                CAST(e.bps AS DOUBLE) AS bps,
+                CAST(e.perf_summary AS VARCHAR) AS perf_summary,
+                CAST(e.update_flag AS VARCHAR) AS update_flag,
+                COALESCE(CAST(e.source_table AS VARCHAR), 'raw_express') AS source_table,
+                e.ingested_at
+            FROM source.raw_express AS e
+            INNER JOIN security_master_ref AS s
+                ON s.security_id = e.ts_code
+            WHERE e.ann_date IS NOT NULL
+              AND e.ann_date <> ''
+              AND available_date IS NOT NULL
+            """
+        )
+        built.add("express_event_pit")
+
+    return built
+
+
+def _optional_source_has_columns(
+    conn: Any,
+    *,
+    table_name: str,
+    required_columns: set[str],
+) -> bool:
+    if not _table_exists(conn, "source", table_name):
+        return False
+    columns = _table_columns(conn, "source", table_name)
+    missing_columns = sorted(required_columns - columns)
+    if missing_columns:
+        row_count = conn.execute(f"SELECT COUNT(*) FROM source.{table_name}").fetchone()[0]
+        if row_count == 0:
+            return False
+        raise ValueError(
+            f"source.{table_name} is missing required columns: {', '.join(missing_columns)}"
+        )
+    return True
 
 
 def _nullable_varchar_sql(column_name: str) -> str:

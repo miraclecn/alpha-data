@@ -19,17 +19,18 @@ EXPECTED_DATASETS = {
     "adj_factor", "daily_qfq",
     "suspend_d", "stk_limit",
     "index_daily", "index_weight", "index_member_all",
+    "moneyflow", "margin_detail", "top_list",
     "fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express",
 }
 FIVE_K_DATASETS = {
-    "income", "balancesheet", "cashflow", "forecast", "express"
+    "income", "balancesheet", "cashflow"
 }
 
 
-def test_template_loads_18_datasets_and_3_adapters():
+def test_template_loads_supported_datasets_and_3_adapters():
     config = load_data_sources_config(_TEMPLATE_PATH)
     assert set(config.datasets.keys()) == EXPECTED_DATASETS, (
-        f"Expected 18 datasets; got {sorted(config.datasets.keys())}"
+        f"Unexpected datasets: {sorted(config.datasets.keys())}"
     )
     assert set(config.adapters.keys()) == {"tushare", "akshare", "baostock"}
 

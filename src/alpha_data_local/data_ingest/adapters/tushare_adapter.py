@@ -46,6 +46,9 @@ _SUPPORTED = frozenset({
     "daily_qfq",
     "suspend_d",
     "stk_limit",
+    "moneyflow",
+    "margin_detail",
+    "top_list",
     "index_daily",
     "index_weight",
     "index_member_all",
@@ -69,6 +72,9 @@ _SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
     "daily_qfq":     ("ts_code", "trade_date", "open", "high", "low", "close", "pre_close", "change", "pct_chg", "vol", "amount"),
     "suspend_d":     ("ts_code", "trade_date", "suspend_timing", "suspend_type"),
     "stk_limit":     ("trade_date", "ts_code", "up_limit", "down_limit", "pre_close"),
+    "moneyflow":     ("ts_code", "trade_date", "buy_sm_vol", "buy_sm_amount", "sell_sm_vol", "sell_sm_amount", "buy_md_vol", "buy_md_amount", "sell_md_vol", "sell_md_amount", "buy_lg_vol", "buy_lg_amount", "sell_lg_vol", "sell_lg_amount", "buy_elg_vol", "buy_elg_amount", "sell_elg_vol", "sell_elg_amount", "net_mf_vol", "net_mf_amount"),
+    "margin_detail": ("trade_date", "ts_code", "rzye", "rqye", "rzmre", "rqyl", "rzche", "rqchl", "rqmcl", "rzrqye"),
+    "top_list":      ("trade_date", "ts_code", "name", "close", "pct_change", "turnover_rate", "amount", "l_sell", "l_buy", "l_amount", "net_amount", "net_rate", "amount_rate", "float_values", "reason"),
     "index_daily":   ("ts_code", "trade_date", "close", "open", "high", "low", "pre_close", "change", "pct_chg", "vol", "amount"),
     "index_weight":  ("index_code", "con_code", "trade_date", "weight"),
     "index_member_all": ("l1_code", "l1_name", "l2_code", "l2_name", "l3_code", "l3_name", "ts_code", "name", "in_date", "out_date", "is_new"),
@@ -77,8 +83,8 @@ _SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
     "income":        ("ts_code", "ann_date", "f_ann_date", "end_date", "report_type", "comp_type", "total_revenue", "revenue", "operate_profit", "total_profit", "income_tax", "n_income", "n_income_attr_p"),
     "balancesheet":  ("ts_code", "ann_date", "f_ann_date", "end_date", "report_type", "comp_type", "total_assets", "total_liab", "total_hldr_eqy_exc_min_int", "total_hldr_eqy_inc_min_int", "money_cap", "accounts_receiv", "inventories"),
     "cashflow":      ("ts_code", "ann_date", "f_ann_date", "end_date", "report_type", "comp_type", "net_profit", "n_cashflow_act", "n_cashflow_inv_act", "n_cash_flows_fnc_act", "free_cashflow"),
-    "forecast":      ("ts_code", "ann_date", "end_date", "type", "p_change_min", "p_change_max", "net_profit_min", "net_profit_max", "last_parent_net", "first_ann_date", "summary", "change_reason"),
-    "express":       ("ts_code", "ann_date", "end_date", "revenue", "operate_profit", "total_profit", "n_income", "total_assets", "total_hldr_eqy_exc_min_int", "diluted_eps", "diluted_roe", "yoy_net_profit"),
+    "forecast":      ("ts_code", "ann_date", "end_date", "type", "p_change_min", "p_change_max", "net_profit_min", "net_profit_max", "last_parent_net", "first_ann_date", "summary", "change_reason", "update_flag"),
+    "express":       ("ts_code", "ann_date", "end_date", "revenue", "operate_profit", "total_profit", "n_income", "total_assets", "total_hldr_eqy_exc_min_int", "diluted_eps", "diluted_roe", "yoy_net_profit", "bps", "perf_summary", "update_flag"),
 }
 
 _LAST_TUSHARE_CALL_AT = 0.0
@@ -104,6 +110,8 @@ def _df_to_rows(df: Any, dataset_id: str, source_table: str) -> list[dict[str, A
     """
     if df is None or df.empty:
         return []
+    if hasattr(df, "drop_duplicates"):
+        df = df.drop_duplicates()
 
     ingested_at = datetime.now(UTC)
     expected_fields = _SCHEMA_FIELDS.get(dataset_id, ())
@@ -175,6 +183,111 @@ def _iter_calendar_dates(since: str | None, until: str | None) -> Iterator[str]:
     while current <= final:
         yield current.strftime("%Y%m%d")
         current += timedelta(days=1)
+
+
+def _iter_quarter_periods(since: str | None, until: str | None) -> Iterator[str]:
+    if since is None:
+        return
+    end = until or datetime.now(UTC).strftime("%Y%m%d")
+    start_year = int(since[:4])
+    end_year = int(end[:4])
+    for year in range(start_year, end_year + 1):
+        for suffix in ("0331", "0630", "0930", "1231"):
+            period = f"{year}{suffix}"
+            if since <= period <= end:
+                yield period
+
+
+def _iter_month_windows(since: str | None, until: str | None) -> Iterator[tuple[str, str]]:
+    if since is None:
+        return
+    end = until or datetime.now(UTC).strftime("%Y%m%d")
+    current = datetime.strptime(since, "%Y%m%d").date().replace(day=1)
+    final = datetime.strptime(end, "%Y%m%d").date()
+    while current <= final:
+        next_month = (
+            current.replace(year=current.year + 1, month=1, day=1)
+            if current.month == 12
+            else current.replace(month=current.month + 1, day=1)
+        )
+        window_start = max(current.strftime("%Y%m%d"), since)
+        window_end = min((next_month - timedelta(days=1)).strftime("%Y%m%d"), end)
+        yield window_start, window_end
+        current = next_month
+
+
+def _iter_half_month_windows(since: str | None, until: str | None) -> Iterator[tuple[str, str]]:
+    """Yield month-bounded half-month windows to keep Tushare offsets small."""
+    for month_start, month_end in _iter_month_windows(since, until):
+        start_date = datetime.strptime(month_start, "%Y%m%d").date()
+        end_date = datetime.strptime(month_end, "%Y%m%d").date()
+        first_end = min(start_date.replace(day=15), end_date)
+        if start_date <= first_end:
+            yield start_date.strftime("%Y%m%d"), first_end.strftime("%Y%m%d")
+
+        second_start = max(start_date.replace(day=16), start_date)
+        if second_start <= end_date:
+            yield second_start.strftime("%Y%m%d"), end_date.strftime("%Y%m%d")
+
+
+def _fetch_paginated_date_range(
+    func: Any,
+    *,
+    since: str | None,
+    until: str | None,
+    source_table: str,
+    dataset_id: str,
+    page_size: int = 6000,
+) -> Iterator[dict[str, Any]]:
+    if since is None:
+        df = _call_api(func, start_date=since, end_date=until)
+        yield from _df_to_rows(df, dataset_id, source_table)
+        return
+
+    for start_date, end_date in _iter_half_month_windows(since, until):
+        offset = 0
+        while True:
+            df = _call_api(
+                func,
+                start_date=start_date,
+                end_date=end_date,
+                offset=offset,
+                limit=page_size,
+            )
+            rows = _df_to_rows(df, dataset_id, source_table)
+            if not rows:
+                break
+            yield from rows
+            if len(rows) < page_size:
+                break
+            offset += len(rows)
+
+
+def _iter_tushare_open_dates(
+    pro: Any,
+    *,
+    since: str | None,
+    until: str | None,
+) -> Iterator[str]:
+    if since is None:
+        return
+    try:
+        df = _call_api(pro.trade_cal, start_date=since, end_date=until)
+    except Exception as exc:
+        logger.warning("trade_cal unavailable for open-date filter; falling back to calendar dates: %s", exc)
+        yield from _iter_calendar_dates(since, until)
+        return
+    if df is None or df.empty or "cal_date" not in df.columns:
+        yield from _iter_calendar_dates(since, until)
+        return
+    rows = df.to_dict("records")
+    for record in rows:
+        is_open = record.get("is_open")
+        if is_open in (1, "1", True):
+            cal_date = record.get("cal_date")
+            if cal_date:
+                yield str(cal_date)
+
 
 def _fina_indicator_disclosure_candidates(
     pro: Any,
@@ -490,6 +603,33 @@ class TushareAdapter:
             end_date=until,
         )
 
+    def _fetch_moneyflow(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
+        yield from _fetch_paginated_date_range(
+            self._pro.moneyflow,
+            since=since,
+            until=until,
+            source_table="tushare.moneyflow",
+            dataset_id="moneyflow",
+        )
+
+    def _fetch_margin_detail(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
+        yield from _fetch_paginated_date_range(
+            self._pro.margin_detail,
+            since=since,
+            until=until,
+            source_table="tushare.margin_detail",
+            dataset_id="margin_detail",
+        )
+
+    def _fetch_top_list(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
+        if since is not None:
+            for trade_date in _iter_tushare_open_dates(self._pro, since=since, until=until):
+                df = _call_api(self._pro.top_list, trade_date=trade_date)
+                yield from _df_to_rows(df, "top_list", "tushare.top_list")
+            return
+        df = _call_api(self._pro.top_list, trade_date=until)
+        yield from _df_to_rows(df, "top_list", "tushare.top_list")
+
     def _fetch_index_daily(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
         ingested_at = datetime.now(UTC)
         source_table = "tushare.index_daily"
@@ -616,18 +756,21 @@ class TushareAdapter:
         yield from _df_to_rows(df, "cashflow", "tushare.cashflow")
 
     def _fetch_forecast(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
-            self._pro.forecast,
-            period=until,
-        )
+        if since is not None:
+            for ann_date in _iter_calendar_dates(since, until):
+                df = _call_api(self._pro.forecast, ann_date=ann_date)
+                yield from _df_to_rows(df, "forecast", "tushare.forecast")
+            return
+        df = _call_api(self._pro.forecast, ann_date=until)
         yield from _df_to_rows(df, "forecast", "tushare.forecast")
 
     def _fetch_express(self, *, since: str | None, until: str | None, full: bool) -> Iterator[dict[str, Any]]:
-        df = _call_api(
-            self._pro.express,
-            ts_code="",
-            period=until,
-        )
+        if since is not None:
+            for period in _iter_quarter_periods(since, until):
+                df = _call_api(self._pro.express, period=period)
+                yield from _df_to_rows(df, "express", "tushare.express")
+            return
+        df = _call_api(self._pro.express, period=until)
         yield from _df_to_rows(df, "express", "tushare.express")
 
 
@@ -642,6 +785,9 @@ _FETCH_HANDLERS: dict[str, Any] = {
     "daily_qfq":        TushareAdapter._fetch_daily_qfq,
     "suspend_d":        TushareAdapter._fetch_suspend_d,
     "stk_limit":        TushareAdapter._fetch_stk_limit,
+    "moneyflow":        TushareAdapter._fetch_moneyflow,
+    "margin_detail":    TushareAdapter._fetch_margin_detail,
+    "top_list":         TushareAdapter._fetch_top_list,
     "index_daily":      TushareAdapter._fetch_index_daily,
     "index_weight":     TushareAdapter._fetch_index_weight,
     "index_member_all": TushareAdapter._fetch_index_member_all,

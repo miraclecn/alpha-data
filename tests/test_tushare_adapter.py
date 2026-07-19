@@ -31,6 +31,11 @@ class FakeTushareClient:
         trade_date = kwargs.get("trade_date")
         if trade_date is not None and trade_date != "20240102":
             return pd.DataFrame()
+        start_date = kwargs.get("start_date")
+        end_date = kwargs.get("end_date")
+        if start_date is not None and end_date is not None:
+            if not (start_date <= "20240102" <= end_date):
+                return pd.DataFrame()
         return None
 
     def stock_basic(self, **kwargs: Any) -> pd.DataFrame:
@@ -136,6 +141,72 @@ class FakeTushareClient:
             "pre_close": 10.0,
         }])
 
+    def moneyflow(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
+        return pd.DataFrame([{
+            "ts_code": "000001.SZ",
+            "trade_date": "20240102",
+            "buy_sm_vol": 1.0,
+            "buy_sm_amount": 2.0,
+            "sell_sm_vol": 3.0,
+            "sell_sm_amount": 4.0,
+            "buy_md_vol": 5.0,
+            "buy_md_amount": 6.0,
+            "sell_md_vol": 7.0,
+            "sell_md_amount": 8.0,
+            "buy_lg_vol": 9.0,
+            "buy_lg_amount": 10.0,
+            "sell_lg_vol": 11.0,
+            "sell_lg_amount": 12.0,
+            "buy_elg_vol": 13.0,
+            "buy_elg_amount": 14.0,
+            "sell_elg_vol": 15.0,
+            "sell_elg_amount": 16.0,
+            "net_mf_vol": -4.0,
+            "net_mf_amount": -4.0,
+        }])
+
+    def margin_detail(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
+        return pd.DataFrame([{
+            "trade_date": "20240102",
+            "ts_code": "000001.SZ",
+            "rzye": 100.0,
+            "rqye": 10.0,
+            "rzmre": 20.0,
+            "rqyl": 30.0,
+            "rzche": 40.0,
+            "rqchl": 50.0,
+            "rqmcl": 60.0,
+            "rzrqye": 110.0,
+        }])
+
+    def top_list(self, **kwargs: Any) -> pd.DataFrame:
+        empty = self._empty_for_non_fixture_trade_date(kwargs)
+        if empty is not None:
+            return empty
+        return pd.DataFrame([{
+            "trade_date": "20240102",
+            "ts_code": "000001.SZ",
+            "name": "平安银行",
+            "close": 10.2,
+            "pct_change": 2.0,
+            "turnover_rate": 1.5,
+            "amount": 200.0,
+            "l_sell": 80.0,
+            "l_buy": 120.0,
+            "l_amount": 200.0,
+            "net_amount": 40.0,
+            "net_rate": 20.0,
+            "amount_rate": 3.0,
+            "float_values": 1000.0,
+            "reason": "日涨幅偏离值达到7%",
+        }])
+
     def index_daily(self, **kwargs: Any) -> pd.DataFrame:
         return pd.DataFrame([{
             "ts_code": "000001.SH",
@@ -209,6 +280,22 @@ def test_daily_fetch_source_table_and_ingested_at(adapter: TushareAdapter) -> No
     assert row["trade_date"] == "20240102"
 
 
+class _DuplicateDailyClient(FakeTushareClient):
+    def daily(self, **kwargs: Any) -> pd.DataFrame:
+        row = super().daily(**kwargs).iloc[0].to_dict()
+        return pd.DataFrame([row, row])
+
+
+def test_fetch_drops_exact_duplicate_rows_from_single_response() -> None:
+    adapter = TushareAdapter(_client=_DuplicateDailyClient())
+
+    rows = list(adapter.fetch("daily", since="20240102", until="20240102", full=False))
+
+    assert len(rows) == 1
+    assert rows[0]["ts_code"] == "000001.SZ"
+    assert rows[0]["trade_date"] == "20240102"
+
+
 # ---------------------------------------------------------------------------
 # Test 3 — adj_factor yields rows with adj_factor column
 # ---------------------------------------------------------------------------
@@ -278,8 +365,8 @@ def test_daily_qfq_computes_adjusted_prices_from_batched_daily_and_adj_factor() 
 
 @pytest.mark.parametrize("dataset_id", [
     "stock_basic", "trade_cal", "namechange", "daily", "daily_basic",
-    "adj_factor", "daily_qfq", "suspend_d", "stk_limit", "index_daily",
-    "index_weight", "index_member_all",
+    "adj_factor", "daily_qfq", "suspend_d", "stk_limit", "moneyflow",
+    "margin_detail", "top_list", "index_daily", "index_weight", "index_member_all",
     "fina_indicator", "income", "balancesheet", "cashflow", "forecast", "express",
 ])
 def test_supports_returns_true_for_supported(adapter: TushareAdapter, dataset_id: str) -> None:
@@ -399,6 +486,53 @@ def test_stk_limit_fetch(adapter: TushareAdapter) -> None:
     row = rows[0]
     assert row["source_table"] == "tushare.stk_limit"
     assert row["up_limit"] == 11.0
+
+
+@pytest.mark.parametrize(
+    ("dataset_id", "expected_col", "expected_value"),
+    [
+        ("moneyflow", "net_mf_amount", -4.0),
+        ("margin_detail", "rzrqye", 110.0),
+        ("top_list", "reason", "日涨幅偏离值达到7%"),
+    ],
+)
+def test_daily_event_fetches_by_trade_date(
+    adapter: TushareAdapter,
+    dataset_id: str,
+    expected_col: str,
+    expected_value: object,
+) -> None:
+    rows = list(adapter.fetch(dataset_id, since="20240101", until="20240103", full=False))
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["source_table"] == f"tushare.{dataset_id}"
+    assert isinstance(row["ingested_at"], datetime)
+    assert row["ts_code"] == "000001.SZ"
+    assert row["trade_date"] == "20240102"
+    assert row[expected_col] == expected_value
+
+
+class _RecordingPaginatedClient(FakeTushareClient):
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def moneyflow(self, **kwargs: Any) -> pd.DataFrame:
+        self.calls.append(dict(kwargs))
+        return pd.DataFrame()
+
+
+def test_paginated_range_fetch_uses_half_month_windows() -> None:
+    client = _RecordingPaginatedClient()
+    adapter = TushareAdapter(_client=client)
+
+    rows = list(adapter.fetch("moneyflow", since="20210101", until="20210202", full=False))
+
+    assert rows == []
+    assert client.calls == [
+        {"start_date": "20210101", "end_date": "20210115", "offset": 0, "limit": 6000},
+        {"start_date": "20210116", "end_date": "20210131", "offset": 0, "limit": 6000},
+        {"start_date": "20210201", "end_date": "20210202", "offset": 0, "limit": 6000},
+    ]
 
 
 class _RecordingDailyClient(FakeTushareClient):

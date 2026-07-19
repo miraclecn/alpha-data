@@ -23,8 +23,8 @@ from alpha_data_local.data_ingest.schemas import DATASET_PRIMARY_KEYS
 # ---------------------------------------------------------------------------
 
 
-def test_static_specs_has_exactly_18_keys():
-    assert len(STATIC_SPECS) == 18
+def test_static_specs_has_exactly_21_keys():
+    assert len(STATIC_SPECS) == 21
 
 
 def test_static_specs_keys_match_dataset_primary_keys():

@@ -607,6 +607,274 @@ class MarketDataBootstrapTest(unittest.TestCase):
             )
             conn.close()
 
+    def test_build_research_source_db_materializes_lagged_auxiliary_pit_tables(self) -> None:
+        from alpha_data_local.market_data_bootstrap import build_research_source_db
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            source_db = temp_root / "source.duckdb"
+            target_db = temp_root / "target.duckdb"
+            _create_source_db(source_db)
+
+            conn = duckdb.connect(str(source_db))
+            conn.execute(
+                """
+                CREATE TABLE raw_moneyflow (
+                    ts_code VARCHAR,
+                    trade_date VARCHAR,
+                    buy_sm_vol DOUBLE,
+                    buy_sm_amount DOUBLE,
+                    sell_sm_vol DOUBLE,
+                    sell_sm_amount DOUBLE,
+                    buy_md_vol DOUBLE,
+                    buy_md_amount DOUBLE,
+                    sell_md_vol DOUBLE,
+                    sell_md_amount DOUBLE,
+                    buy_lg_vol DOUBLE,
+                    buy_lg_amount DOUBLE,
+                    sell_lg_vol DOUBLE,
+                    sell_lg_amount DOUBLE,
+                    buy_elg_vol DOUBLE,
+                    buy_elg_amount DOUBLE,
+                    sell_elg_vol DOUBLE,
+                    sell_elg_amount DOUBLE,
+                    net_mf_vol DOUBLE,
+                    net_mf_amount DOUBLE,
+                    source_table VARCHAR,
+                    ingested_at TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE raw_margin_detail (
+                    trade_date VARCHAR,
+                    ts_code VARCHAR,
+                    rzye DOUBLE,
+                    rqye DOUBLE,
+                    rzmre DOUBLE,
+                    rqyl DOUBLE,
+                    rzche DOUBLE,
+                    rqchl DOUBLE,
+                    rqmcl DOUBLE,
+                    rzrqye DOUBLE,
+                    source_table VARCHAR,
+                    ingested_at TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE raw_top_list (
+                    trade_date VARCHAR,
+                    ts_code VARCHAR,
+                    name VARCHAR,
+                    close DOUBLE,
+                    pct_change DOUBLE,
+                    turnover_rate DOUBLE,
+                    amount DOUBLE,
+                    l_sell DOUBLE,
+                    l_buy DOUBLE,
+                    l_amount DOUBLE,
+                    net_amount DOUBLE,
+                    net_rate DOUBLE,
+                    amount_rate DOUBLE,
+                    float_values DOUBLE,
+                    reason VARCHAR,
+                    source_table VARCHAR,
+                    ingested_at TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE raw_forecast (
+                    ts_code VARCHAR,
+                    ann_date VARCHAR,
+                    end_date VARCHAR,
+                    type VARCHAR,
+                    p_change_min DOUBLE,
+                    p_change_max DOUBLE,
+                    net_profit_min DOUBLE,
+                    net_profit_max DOUBLE,
+                    last_parent_net DOUBLE,
+                    first_ann_date VARCHAR,
+                    summary VARCHAR,
+                    change_reason VARCHAR,
+                    update_flag VARCHAR,
+                    source_table VARCHAR,
+                    ingested_at TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                CREATE TABLE raw_express (
+                    ts_code VARCHAR,
+                    ann_date VARCHAR,
+                    end_date VARCHAR,
+                    revenue DOUBLE,
+                    operate_profit DOUBLE,
+                    total_profit DOUBLE,
+                    n_income DOUBLE,
+                    total_assets DOUBLE,
+                    total_hldr_eqy_exc_min_int DOUBLE,
+                    diluted_eps DOUBLE,
+                    diluted_roe DOUBLE,
+                    yoy_net_profit DOUBLE,
+                    bps DOUBLE,
+                    perf_summary VARCHAR,
+                    update_flag VARCHAR,
+                    source_table VARCHAR,
+                    ingested_at TIMESTAMP
+                )
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_moneyflow VALUES
+                ('000001.SZ', '20240102', 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, -8, -8, 'tushare.moneyflow', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_margin_detail VALUES
+                ('20240102', '000001.SZ', 100, 10, 20, 30, 40, 50, 60, 110, 'tushare.margin_detail', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_top_list VALUES
+                ('20240102', '000001.SZ', '平安银行', 10.2, 2.0, 1.5, 200, 80, 120, 200, 40, 20, 3, 1000, '日涨幅偏离值达到7%', 'tushare.top_list', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_top_list VALUES
+                ('20240102', '000001.SZ', '平安银行旧名', 10.2, 2.0, 1.5, 200, 80, 120, 200, 40, 20, 3, NULL, '日涨幅偏离值达到7%', 'tushare.top_list', TIMESTAMP '2026-04-22 14:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_forecast VALUES
+                ('000001.SZ', '20240102', '20231231', '预增', 10, 20, 1000, 2000, 900, '20240102', '预增', '增长', '1', 'tushare.forecast', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_forecast VALUES
+                ('000001.SZ', '20240102', '20231231', '略增', 8, 18, 900, 1800, 850, '20240102', '略增', '增长', '1', 'tushare.forecast', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.execute(
+                """
+                INSERT INTO raw_express VALUES
+                ('000001.SZ', '20240103', '20231231', 10000, 2000, 2100, 1600, 50000, 30000, 1.5, 12.3, 8.0, 10.0, '快报', '0', 'tushare.express', TIMESTAMP '2026-04-22 15:00:00')
+                """
+            )
+            conn.close()
+
+            build_research_source_db(source_db, target_db)
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            try:
+                moneyflow_row = conn.execute(
+                    """
+                    SELECT security_id, trade_date, available_date, net_mf_amount
+                    FROM moneyflow_daily_pit
+                    """
+                ).fetchone()
+                self.assertEqual(moneyflow_row, ("000001.SZ", "20240102", "20240103", -8.0))
+
+                margin_row = conn.execute(
+                    """
+                    SELECT security_id, trade_date, available_date, rzrqye
+                    FROM margin_detail_daily_pit
+                    """
+                ).fetchone()
+                self.assertEqual(margin_row, ("000001.SZ", "20240102", "20240103", 110.0))
+
+                top_list_row = conn.execute(
+                    """
+                    SELECT security_id, trade_date, available_date, reason, float_values
+                    FROM top_list_event_pit
+                    """
+                ).fetchone()
+                self.assertEqual(top_list_row, ("000001.SZ", "20240102", "20240103", "日涨幅偏离值达到7%", 1000.0))
+
+                top_list_count = conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM top_list_event_pit
+                    WHERE security_id = '000001.SZ'
+                      AND trade_date = '20240102'
+                      AND reason = '日涨幅偏离值达到7%'
+                    """
+                ).fetchone()[0]
+                self.assertEqual(top_list_count, 1)
+
+                forecast_rows = conn.execute(
+                    """
+                    SELECT security_id, announcement_date, available_date, update_flag, forecast_type
+                    FROM forecast_event_pit
+                    ORDER BY forecast_type
+                    """
+                ).fetchall()
+                self.assertEqual(
+                    forecast_rows,
+                    [
+                        ("000001.SZ", "20240102", "20240103", "1", "略增"),
+                        ("000001.SZ", "20240102", "20240103", "1", "预增"),
+                    ],
+                )
+
+                express_row = conn.execute(
+                    """
+                    SELECT security_id, announcement_date, available_date, revenue
+                    FROM express_event_pit
+                    """
+                ).fetchone()
+                self.assertEqual(express_row, ("000001.SZ", "20240103", "20240110", 10000.0))
+            finally:
+                conn.close()
+
+    def test_build_research_source_db_skips_empty_legacy_optional_auxiliary_tables(self) -> None:
+        from alpha_data_local.market_data_bootstrap import build_research_source_db
+
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_root = Path(temp_dir)
+            source_db = temp_root / "source.duckdb"
+            target_db = temp_root / "target.duckdb"
+            _create_source_db(source_db)
+
+            conn = duckdb.connect(str(source_db))
+            conn.execute(
+                """
+                CREATE TABLE raw_forecast (
+                    ts_code VARCHAR,
+                    ann_date VARCHAR,
+                    end_date VARCHAR
+                )
+                """
+            )
+            conn.close()
+
+            build_research_source_db(source_db, target_db)
+
+            conn = duckdb.connect(str(target_db), read_only=True)
+            try:
+                exists = conn.execute(
+                    """
+                    SELECT COUNT(*)
+                    FROM information_schema.tables
+                    WHERE table_schema = 'main'
+                      AND table_name = 'forecast_event_pit'
+                    """
+                ).fetchone()[0]
+                self.assertEqual(exists, 0)
+            finally:
+                conn.close()
+
     def test_build_research_source_db_deduplicates_overlapping_st_name_windows(self) -> None:
         from alpha_data_local.market_data_bootstrap import build_research_source_db
 

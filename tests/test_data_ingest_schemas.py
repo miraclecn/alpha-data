@@ -2,7 +2,7 @@
 Tests for alpha_data_local.data_ingest.schemas
 
 Verification goals (per task 1 spec):
-- All 18 dataset ids present in RAW_TABLE_DDL
+- All supported dataset ids present in RAW_TABLE_DDL
 - Each DDL parses cleanly in an in-memory DuckDB
 - Every primary-key column exists in its table DDL
 - DATASET_PRIMARY_KEYS and DATASET_INCREMENTAL_AXIS cover all 18 ids
@@ -34,6 +34,9 @@ EXPECTED_DATASETS = frozenset({
     "index_daily",
     "index_weight",
     "index_member_all",
+    "moneyflow",
+    "margin_detail",
+    "top_list",
     "fina_indicator",
     "income",
     "balancesheet",

@@ -2,10 +2,10 @@
 Tests for adapters/base.py — DataSourceAdapter protocol, DatasetSpec, STATIC_SPECS.
 
 Validates:
-- STATIC_SPECS covers exactly the 18 dataset ids from ALL_DATASET_IDS
+- STATIC_SPECS covers the dataset ids from ALL_DATASET_IDS
 - A no-op class satisfying name/supports()/fetch() passes isinstance check
 - Every DatasetSpec has non-empty raw_table and non-empty primary_keys
-- All incremental_axis values are in {"trade_date", "period_end", "static"}
+- All incremental_axis values are in {"trade_date", "ann_date", "period_end", "static"}
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ _VALID_AXES = {"trade_date", "ann_date", "period_end", "static"}
 # ---------------------------------------------------------------------------
 
 
-def test_static_specs_covers_exactly_18_dataset_ids():
-    assert len(STATIC_SPECS) == 18
+def test_static_specs_covers_supported_dataset_ids():
+    assert len(STATIC_SPECS) == len(ALL_DATASET_IDS)
 
 
 def test_static_specs_keys_match_all_dataset_ids():
